@@ -40,3 +40,5 @@ Every test checks the result in three ways:
 ## Contract schemas
 
 [`Contract/schemas/`](DotReplay.Tests/Contract/schemas) is an unmodified copy of the backend contract v1 schemas, from [norilanda/debug-infra-gentests](https://github.com/norilanda/debug-infra-gentests/tree/d848e69984484bf42ee6d1307a09b6e7105164f7/vs-code-extension/contract) at commit `d848e69` (branch `develop`). When the contract changes, copy the new schemas here and update the golden files if needed.
+
+The upstream contract has since moved to commit `e2d15b2` (several Target methods in `targets[]`, `calls[].target`, an optional `threads[]` table, and a `timeout` test result). The schemas here, the golden files in `Expected/calculator/`, the rules in `Infrastructure/Contract.cs` and the mock's output are not updated yet.

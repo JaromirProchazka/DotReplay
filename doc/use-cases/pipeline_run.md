@@ -22,12 +22,13 @@
 
 - 1.a. User gives the Target application, the application CLI arguments, the Strategy and a list of Target methods in a JSON Run configuration file, as in [analysis.md](analysis.md) flow 1.a. System validates the file and continues with step 2.
   - 1.a.a. Validation fails; System terminates with the `INVALID_JSON` or `MISSING_REQUIRED_FIELDS` error and an error message.
+- 1.b. The command-line options are invalid, as in [analysis.md](analysis.md) flow 1.b; System terminates with the `INVALID_ARGUMENTS` error and an error message.
 - 2.a. The analysis stage ends with an error and the Manifest records it as `FAILED`; `run.json` is still written, with status `failed` and the error. System does not run the next stages. The next-step hint tells the User to fix the input named by the error code and start the full run again.
-- 2.b. The analysis stage ends as `PARTIAL` (`TIMEOUT` or `TARGET_CRASHED`); System continues with step 3 using the values captured so far. A call that did not finish has an `exit` of `null` and no `outcome`. The next-step hint says that the Test suite is based on incomplete values.
+- 2.b. The analysis stage ends as `PARTIAL` (`TIMEOUT` or `TARGET_CRASHED`) and `run.json` gets status `failed` and the error; System continues with step 3 using the values captured so far. A call that did not finish has an `exit` of `null` and no `outcome`. The next-step hint says that the Test suite is based on incomplete values.
 - 3.a. The test generation stage ends with an error and the Manifest records it as `FAILED`; `run.json` gets status `failed` and the error. System does not run the tests. The next-step hint tells the User to fix the input named by the error code and start the full run again.
 - 3.b. The test generation stage ends as `PARTIAL` (the `maxArgumentCombinations` limit was reached, or a `TEST_COMPILE_ERROR` fault removed a test); System continues with step 4 using the tests that were generated.
 - 4.a. The test running stage crashes (`TEST_RUN_CRASHED`) and the Manifest records it as `PARTIAL`; `results.json` keeps the test results collected so far and gets a top-level `error`, and `run.json` does not change. System continues with step 5; the next-step hint also tells the User to rerun the tests that have no result.
-- 4.b. A test reports the `TEST_TIMEOUT` fault; its result has status `error` with the fault in its message, and the Manifest records the output as `PARTIAL`. System continues with step 5 and counts the test among those to inspect.
+- 4.b. A test reports the `TEST_TIMEOUT` fault; its result has status `timeout` with the fault in its message, and the Manifest records the output as `PARTIAL`. System continues with step 5 and counts the test among those to inspect.
 
 ## Postconditions
 

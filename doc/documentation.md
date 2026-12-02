@@ -40,6 +40,7 @@ Developers can thus spend more time on understanding errors, updating source cod
 - **Session directory**: A directory produced by the System, containing its results. These results follow the Back-end API. It is the contract's run directory, marked by the `run.json` file.
 - **Stage**: A System module implementing one part of the Debugging workflow (analysis, test generation, test running).
 - **Strategy**: Swappable, potentially custom, code loaded and run by the analysis stage (in the future, potentially also by other stages).
+- **Finding**: A concurrency error (a deadlock or a data race) reported by a concurrency Strategy. Findings are stored in the Analysis output file, under the `findings` key, and refer to the recorded calls and threads.
 - **Exhaustive combinatorial testing**: A test generation approach in which tests are generated for each possible combination of Target method values. The configurable `maxArgumentCombinations` value limits the number of tests.
 - **List of selected tests**: A list of tests from a Test suite to run in the test running stage.
 - **Manifest**: A small JSON status file, `manifest.json`, that the controller writes after every stage. It works as the stage's receipt and marks the stage output with one of these statuses:

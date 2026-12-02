@@ -17,7 +17,7 @@
 - 1.a. The Test suite does not exist; System terminates with the `MISSING_TEST_SUITE` error and an error message.
 - 2.a. The List of selected tests is invalid; System terminates with the `INVALID_TEST_LIST` error and an error message.
 - 3.a. The test running crashes; System terminates gracefully with the `TEST_RUN_CRASHED` error and an error message. The test results and Traces collected so far are kept, and the Manifest records the output as `PARTIAL`.
-- 3.b. A test runs for too long; System terminates the test, marks its result with the `TEST_TIMEOUT` fault and continues with the other tests. The Manifest records the output as `PARTIAL`.
+- 3.b. A test runs for too long; System terminates the test, marks its result with the `TEST_TIMEOUT` fault (status `timeout` in `results.json`) and continues with the other tests. The Manifest records the output as `PARTIAL`.
 
 ## Postconditions
 

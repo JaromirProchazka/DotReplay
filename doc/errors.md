@@ -14,13 +14,14 @@ Errors and faults tell the User that something in their configuration or Target 
 
 | Code | Meaning | Manifest status | Source |
 | --- | --- | --- | --- |
+| `INVALID_ARGUMENTS` | The command-line options are invalid: an unknown option, a missing value or a value of the wrong form. | `FAILED` | [analysis.md](use-cases/analysis.md) 1.b, [pipeline_run.md](use-cases/pipeline_run.md) 1.b |
 | `INVALID_JSON` | The Run configuration file is not valid JSON. | `FAILED` | [analysis.md](use-cases/analysis.md) 1.a.a |
 | `MISSING_REQUIRED_FIELDS` | The Run configuration file lacks required fields. | `FAILED` | [analysis.md](use-cases/analysis.md) 1.a.a, R17 |
-| `MISSING_TARGET_APPLICATION` | The Target application does not exist. | `FAILED` | [analysis.md](use-cases/analysis.md) 2.a, R17 |
-| `MISSING_TARGET_METHODS` | Some Target methods are not present in the Target application. The message lists the missing methods. | `FAILED` | [analysis.md](use-cases/analysis.md) 3.a, R16 |
+| `MISSING_TARGET_APPLICATION` | The Target application does not exist or is not a .NET assembly. | `FAILED` | [analysis.md](use-cases/analysis.md) 2.a, R17 |
+| `MISSING_TARGET_METHODS` | Some Target methods or fields are not present in the Target application, or a field cannot be read by any Target method. The message lists all of them. | `FAILED` | [analysis.md](use-cases/analysis.md) 3.a, R16 |
 | `INVALID_STRATEGY` | The selected Strategy cannot be loaded or is invalid. | `FAILED` | [analysis.md](use-cases/analysis.md) 4.a, R25 |
-| `TIMEOUT` | The Target application ran longer than the configured timeout (e.g. a deadlock). The values captured so far are kept. | `PARTIAL` | [analysis.md](use-cases/analysis.md) 5.b, R27 |
-| `TARGET_CRASHED` | The Target application crashed. The values captured so far are kept, and the System itself does not crash. | `PARTIAL` | [analysis.md](use-cases/analysis.md) 5.c |
+| `TIMEOUT` | The Target application ran longer than the configured timeout (e.g. a deadlock). The values captured so far are kept, and `run.json` has status `failed` with the error. | `PARTIAL` | [analysis.md](use-cases/analysis.md) 5.b, R27 |
+| `TARGET_CRASHED` | The Target application ended abnormally: an unhandled exception, a fatal runtime error or a kill from outside. A non-zero exit code alone is not a crash. The values captured so far are kept, `run.json` has status `failed` with the error, and the System itself does not crash. | `PARTIAL` | [analysis.md](use-cases/analysis.md) 5.c |
 
 ### Test generation
 
@@ -42,7 +43,7 @@ Errors and faults tell the User that something in their configuration or Target 
 | Code | Stage | Meaning | Source |
 | --- | --- | --- | --- |
 | `TEST_COMPILE_ERROR` | Test generation | A generated test does not compile. The test is removed. | [test_generation.md](use-cases/test_generation.md) 3.a |
-| `TEST_TIMEOUT` | Test running | A test ran longer than the configured timeout. The test is terminated and its result is marked `TEST_TIMEOUT`: in `results.json` it has status `error` with the fault in its message. | [tests_run.md](use-cases/tests_run.md) 3.b, [pipeline_run.md](use-cases/pipeline_run.md) 4.b, R27 |
+| `TEST_TIMEOUT` | Test running | A test ran longer than the configured timeout. The test is terminated and its result is marked `TEST_TIMEOUT`: in `results.json` it has status `timeout` with the fault in its message. | [tests_run.md](use-cases/tests_run.md) 3.b, [pipeline_run.md](use-cases/pipeline_run.md) 4.b, R27 |
 
 ## Value markers
 
