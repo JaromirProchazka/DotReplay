@@ -45,8 +45,8 @@ Developers can thus spend more time on understanding errors, updating source cod
 - **List of selected tests**: A list of tests from a Test suite to run in the test running stage.
 - **Manifest**: A small JSON status file, `manifest.json`, that the controller writes after every stage. It works as the stage's receipt and marks the stage output with one of these statuses:
   - `COMPLETE`: the output is whole. It may still contain value markers (`UNSUPPORTED`, `TRUNCATED`), which are limitations of the System.
-  - `PARTIAL`: the output is usable but incomplete (the `maxArgumentCombinations` limit was reached, a fault removed or terminated a test, or a crash or timeout stopped the stage after it had collected some output).
-  - `FAILED`: the stage ended with an error before producing any output.
+  - `PARTIAL`: the output is usable but incomplete (the `maxCalls` or `maxArgumentCombinations` limit was reached, a fault removed or terminated a test, or a crash, a timeout or the User's cancellation stopped the stage). The output collected so far is kept, even if it is empty.
+  - `FAILED`: the stage ended with an error and kept no output.
 
   After a full run, the Manifest also holds the next-step hint: a message telling the User their next action (R6).
 - **Run configuration**: A configuration file specifying the System's runtime properties.
@@ -89,7 +89,7 @@ Some parts of this workflow are reserved for the developer's intervention, like 
 
 1. The developer chooses a set of procedures and variables in the source code relevant to the bug. The dynamic analysis runs on these.
 
-2. The System runs the dynamic analysis. For each relevant method call, it records the values of the arguments and the fields of the receiver object (internal state), the return value (if used), and the runtime values of relevant global variables and contents of global data structures.
+2. The System runs the dynamic analysis. For each relevant method call, it records the values of the arguments and the fields of the receiver object (internal state), and the runtime values of relevant global variables and contents of global data structures.
 
 3. In this step, tests for all possible combinations of runtime values collected by the dynamic analysis are generated. This implies that at least one test case is generated for each observed call of every Target method, because the developer does not know exactly — right at the beginning of a debugging session — which method calls and argument values trigger the runtime error.
 
@@ -131,6 +131,7 @@ Some parts of this workflow are reserved for the developer's intervention, like 
 | R30. The test generation stage accepts collected values together with concurrency information (e.g. thread IDs, per-thread call order). | Should | System | Functional | Normal | R4, R7, R24 | The exact concurrency information is not yet decided; thread IDs are the first candidate. |
 | R31. Tests are generated for all possible combinations of collected runtime values, up to the configurable `maxArgumentCombinations` limit (Exhaustive combinatorial testing). | Must | User | Functional | Normal | R3, R4, R21 | |
 | R32. A filter on the Exhaustive combinatorial tests removes useless ones. | Could | System | Functional | Normal | R31 | |
+| R33. Every stage removes its working files when it ends. Before it writes anything, it removes the files of an earlier run that its output replaces: its own outputs and those of the later stages. Test running replaces only the results of the tests it runs. | Should | System | Non-functional | Expected | R23, R28 | So that the Session directory never mixes the outputs of different runs. |
 
 
 <!-- | | | | | | | |  -->

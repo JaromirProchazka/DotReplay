@@ -1,6 +1,6 @@
 # Analysis - Value collection of Target methods
 
-- **Requirements covered:** R1, R2, R3, R13, R16, R17, R21, R24, R25, R26, R27
+- **Requirements covered:** R1, R2, R3, R13, R16, R17, R21, R24, R25, R26, R27, R29, R33
 - **Preconditions:**
   1. The User has a CLI Target application.
   2. The User has CLI arguments as configuration for the Target application.
@@ -20,15 +20,22 @@
 ## Alternative Flows
 
 - 1.a. User runs the System, giving the path to the Target application, the application CLI arguments, the Strategy and a list of Target methods in a JSON Run configuration file. System validates the file and continues with step 2.
-  - 1.a.a. Validation fails; System terminates with the `INVALID_JSON` or `MISSING_REQUIRED_FIELDS` error and an error message.
-- 1.b. The command-line options are invalid (an unknown option, a missing value or a value of the wrong form); System terminates with the `INVALID_ARGUMENTS` error and an error message.
-- 2.a. The Target application does not exist; System terminates with the `MISSING_TARGET_APPLICATION` error and an error message.
+  - 1.a.a. Validation fails; System terminates with the `INVALID_JSON` or `MISSING_REQUIRED_FIELDS` error and an error message. No Manifest is written.
+- 1.b. The command-line options are invalid (an unknown option, a missing value or a value of the wrong form); System terminates with the `INVALID_ARGUMENTS` error and an error message. No Manifest is written.
+- 2.a. The Target application does not exist or is not a .NET assembly; System terminates with the `MISSING_TARGET_APPLICATION` error and an error message.
 - 3.a. Some Target methods or fields are missing, or a field cannot be read by any Target method; System terminates with the `MISSING_TARGET_METHODS` error and an error message listing all of them.
 - 4.a. The Strategy is invalid; System terminates with the `INVALID_STRATEGY` error and an error message, and does not load a default Strategy.
-- 5.a. A value, such as an unsupported object, cannot be captured; System marks it in the analysis output file as `UNSUPPORTED`. The output stays `COMPLETE`.
-- 5.b. The Target application hangs (e.g. a deadlock); after the configurable timeout, System terminates with the `TIMEOUT` error and an error message. The analysis output file keeps the values captured so far, `run.json` has status `failed` with the error, and the Manifest records the output as `PARTIAL`.
-- 5.c. The Target application ends abnormally (an unhandled exception, a fatal runtime error or a kill from outside; a non-zero exit code alone is not a crash); System terminates with the `TARGET_CRASHED` error and an error message, and does not crash itself. The analysis output file keeps the values captured so far, `run.json` has status `failed` with the error, and the Manifest records the output as `PARTIAL`.
+- 5.a. A value, such as an unsupported object, cannot be captured; System marks it in the analysis output file as `UNSUPPORTED`. A value that exceeds a configured limit is marked as `TRUNCATED`. The output stays `COMPLETE`.
+- 5.b. The Target application hangs (e.g. a deadlock); after the configurable timeout, System stops it and ends the stage with the `TIMEOUT` error and an error message. The analysis output file keeps the values captured so far, even if there are none, `run.json` has status `failed` with the error, and the Manifest records the output as `PARTIAL`.
+- 5.c. The Target application ends abnormally (an unhandled exception, a fatal runtime error or a kill from outside; a non-zero exit code alone is not a crash); System ends the stage with the `TARGET_CRASHED` error and an error message, and does not crash itself. The analysis output file keeps the values captured so far, even if there are none, `run.json` has status `failed` with the error, and the Manifest records the output as `PARTIAL`.
+- 5.d. The Target application cannot be instrumented (weaving or copying it fails, or the recorder does not load in it); System terminates with the `INSTRUMENTATION_FAILED` error and an error message. `run.json` has status `failed` with the error.
+- 5.e. The Strategy fails while it runs; System terminates with the `STRATEGY_FAILED` error and an error message. `run.json` has status `failed` with the error.
+- 5.f. The number of recorded calls reaches the configurable `maxCalls` limit; System records no further calls and continues until the Target application exits. The analysis output file holds the first `maxCalls` calls, `run.json` has status `ok`, and the Manifest records the output as `PARTIAL` with a message.
+- \*.a. The User stops the System (e.g. Ctrl+C) at any step; System stops the Target application, if it runs, and ends the stage with the `CANCELLED` error and an error message. The analysis output file keeps the values captured so far, even if there are none, `run.json` has status `failed` with the error, and the Manifest records the output as `PARTIAL`.
+- \*.b. The Session directory cannot be created, written or cleaned of the files of an earlier run; System terminates with the `SESSION_DIRECTORY_ERROR` error and an error message.
+- \*.c. The System fails unexpectedly; System terminates with the `INTERNAL_ERROR` error and an error message.
 
 ## Postconditions
 
 1. An analysis output file with the captured runtime values.
+2. The Session directory holds no output of an earlier run: an earlier run's analysis output file, Test suite, test results and Manifest are removed (R33).
