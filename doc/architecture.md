@@ -90,3 +90,7 @@ The controller calls each stage in two steps:
 
 1. **Validate.** The stage checks its input: the Run configuration for analysis, and the outputs of the earlier step, read from the model through `Core`, for generation and running. If the input is invalid or missing, the stage reports a documented error code (see [errors.md](errors.md)). Nothing else is run.
 2. **Run.** The stage does its job and writes its result back to the model through `Core`. The controller then writes the Manifest, which marks the output as `COMPLETE`, `PARTIAL` or `FAILED`.
+
+### Analyses
+
+The interaction with this stage is described in the `doc/use-cases/analysis.md` use-case. 
