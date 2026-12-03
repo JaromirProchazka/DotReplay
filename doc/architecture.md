@@ -244,7 +244,7 @@ sequenceDiagram
   ST-->>ST: StageReport PARTIAL, TIMEOUT
 ```
 
-When validation fails (flows 2.a, 3.a and 4.a), `AnalysisStage.Validate` removes the files of an earlier run, writes `run.json` with status `failed` through `RunSummaryBuilder`, and then throws a `StageError`. `AnalysisStage.Run` also writes `run.json` with status `failed` and throws a `StageError` for the errors that keep no output (flows 5.d and 5.e). Both methods turn any unexpected exception into `INTERNAL_ERROR` in the same way (flow \*.c). The Cli turns a `StageError` into the standard error output, the Manifest and the exit code; it never writes `run.json`.
+When validation fails (flows 2.a, 3.a and 4.a), `AnalysisStage.Validate` writes `run.json` with status `failed` through `RunSummaryBuilder`, and then throws a `StageError`. `AnalysisStage.Run` also writes `run.json` with status `failed` and throws a `StageError` for the errors that keep no output (flows 5.d and 5.e). Both methods turn any unexpected exception into `INTERNAL_ERROR` in the same way (flow \*.c). The Cli turns a `StageError` into the standard error output, the Manifest and the exit code; it never writes `run.json`.
 
 #### Interface design
 
@@ -419,7 +419,7 @@ Recording events: `start` (written by `StartupHook` before `Main`), `thread` (ma
 
 - `targets[i].targetId` is `i`, in the order of `--method`, and `signature` is the method as the User wrote it. `captured` lists the arguments, then the bound fields; it is `[]` for a method that was not resolved (flow 3.a). An argument without a name in the metadata is named `arg<position>`, and two fields with the same name are written `Type.field`.
 - `traceMode` is the Strategy's `TraceMode`, and `recorded` is the Strategy's `Recorded`: `{ "exit": true, "outcome": true }` for `record`.
-- `status` is `ok` when the stage ended without an error: the output is `COMPLETE`, or `PARTIAL` only because the `maxCalls` limit was reached (flow 5.f). It is `failed`, with `error` set to `"<CODE>: <message>"`, when the stage ended with an error, also when the output is `PARTIAL` (`TIMEOUT`, `TARGET_CRASHED`, `CANCELLED`).
+- `status` is `ok` when the stage ended without an error, otherwise `failed`, with `error` set to `"<CODE>: <message>"`. The `run.json` column of [Failures](#failures) lists each case.
 
 `trace.json`:
 
@@ -433,9 +433,9 @@ Recording events: `start` (written by `StartupHook` before `Main`), `thread` (ma
 Backend-private files in the Session directory:
 
 - `.dotreplay/target.json`: the assembly path and the source folder, which the later stages need. The application arguments are not stored (R18).
-- `.dotreplay/instrumented/` and `.dotreplay/recording/`: working folders, removed at the end of the stage, also after a failure (R33).
+- `.dotreplay/instrumented/` and `.dotreplay/recording/`: working folders (R33).
 
-The stage first removes the files of an earlier run (R33). Then `trace.json` is written before `run.json`, each atomically (temporary file, then rename), and the controller writes the Manifest last (R28).
+`trace.json` and `run.json` are written atomically (temporary file, then rename), in the order shown under Flow (R28).
 
 #### Failures
 
@@ -457,7 +457,7 @@ This section describes who raises each error and value marker of [errors.md](err
 | `maxCalls` reached (no error code) | `CallRecorder`, `RecordingReader` → `AnalysisStage` | `PARTIAL` | `ok` | the first `maxCalls` calls | 0 |
 | value markers `UNSUPPORTED`, `TRUNCATED` | `ValueSerializer`, `CallRecorder` | `COMPLETE` | `ok` | written | 0 |
 
-Configuration errors write nothing, because the Session directory may not be known yet. The exit code is 1 for a configuration error or a `FAILED` stage, 130 for `CANCELLED`, and 0 otherwise, as in [errors.md](errors.md) and the postconditions of [pipeline_run.md](use-cases/pipeline_run.md). For `PARTIAL`, the error code and message are still printed to the standard error output. Every error is printed as `Error: <CODE>: <message>`.
+For `PARTIAL`, the error code and message are still printed to the standard error output. Every error is printed as `Error: <CODE>: <message>`.
 
 #### Limitations and open points
 
@@ -474,3 +474,320 @@ Configuration errors write nothing, because the Session directory may not be kno
 - **Start-up time (R15):** the Target application is woven again on every run. Caching the instrumented copy is left to O2.
 - **Value encoding:** how enums and integers too large for JSON numbers are written is not specified yet.
 - **Test running:** a Test suite that no longer compiles, e.g. after the User changed a signature, has no own error code and is reported as `INTERNAL_ERROR`.
+
+### Test Generation
+
+This section implements the [test_generation.md](use-cases/test_generation.md) use case. The table under Flow maps each of its steps and alternative flows to the class that carries it out.
+
+> **NOTE:** This section specifies how the stage is built. It covers R4, R12 (in part), R13, R22, R26, R28, R30, R31 and R33. For R30, the stage accepts `threads` and `findings`. R8 (O1) and R32 are left open.
+>
+> In the full run, the design reproduces the Calculator output of the mock in [`demo/mock_dotreplay/`](../demo/mock_dotreplay).
+
+#### Inputs
+
+| Option | Run configuration key | Meaning | Default |
+| --- | --- | --- | --- |
+| `--run-dir` | | The Session directory. Required. The full run uses `--output-dir` instead. | |
+| `--max-argument-combinations` | `maxArgumentCombinations` | The most tests generated in total, over all Target methods (R31). | 1000 |
+| `--generator` | `generator` | The test generator. `exhaustive` (Exhaustive combinatorial testing) is the only one in the main goals. | `exhaustive` |
+
+**Options.** `generate-tests` takes its options from the command line only. The full run reads them from the command line or from the Run configuration. A limit that is not a positive integer, or an unknown generator, is reported with `INVALID_ARGUMENTS`.
+
+**What the stage reads:**
+
+- `trace.json` (the Analysis output file) and `run.json`. A `run.json` with status `failed` is accepted when `trace.json` exists. This lets tests be generated from the calls of a `PARTIAL` analysis ([pipeline_run.md](use-cases/pipeline_run.md) 2.b).
+- `.dotreplay/target.json`: the path of the Target application's assembly, and the source folder.
+- The Target application's assembly, and its `.pdb` if there is one. Both are only read, never run.
+- The analysis entry of the Manifest. The Cli reads it and passes it in the request, and it decides the `status` of `run.json` (see Output). A Manifest that cannot be read counts as having no entry, and the Cli prints a warning.
+
+#### Components
+
+```mermaid
+flowchart LR
+  CLI["Cli: controller"] --> STAGE
+  subgraph GEN["Generation"]
+    STAGE["GenerationStage"]
+    READER["AnalysisOutputReader"]
+    RES["TargetResolver"]
+    EXH["ExhaustiveGenerator"]
+    CONC["ConcurrencyGenerator (O1)"]
+    CODE["TestCodeWriter"]
+    VAL["ValueRebuilder"]
+    SRC["SourceLocator"]
+    CHK["CompileChecker"]
+    PROJ["TestProjectWriter"]
+    RSU["RunSummaryUpdater"]
+  end
+  CORE["Core: contract model, SessionDirectory, MethodSignature"]
+  ROSLYN["Roslyn"]
+  APP["Target application assembly"]
+  TESTS[("tests/: generated test project")]
+  STAGE --> READER
+  STAGE --> RES
+  STAGE --> EXH
+  STAGE -.-> CONC
+  STAGE --> CODE
+  STAGE --> CHK
+  STAGE --> PROJ
+  STAGE --> RSU
+  CODE --> VAL
+  CODE --> SRC
+  RES --> ROSLYN
+  CHK --> ROSLYN
+  ROSLYN -- "reads metadata" --> APP
+  SRC -- "reads .pdb" --> APP
+  PROJ -- "writes" --> TESTS
+  GEN --> CORE
+```
+
+Generation references only `Core` and Roslyn (`Microsoft.CodeAnalysis.CSharp`), not `Instrumentation`. Roslyn reads the Target application's metadata, and the compile check needs Roslyn anyway. The generators are built in (see [Structure](#structure)), so `ITestGenerator` lives in Generation, not in `Core`. The dotted arrow is O1.
+
+#### Flow
+
+The numbers are the steps of [test_generation.md](use-cases/test_generation.md).
+
+```mermaid
+sequenceDiagram
+  participant CLI as Cli
+  participant ST as GenerationStage
+  participant RD as AnalysisOutputReader
+  participant RS as TargetResolver
+  participant G as ITestGenerator
+  participant CC as CompileChecker
+  participant SD as SessionDirectory
+  CLI->>CLI: parse options, read the Manifest's analysis entry into GenerationRequest
+  CLI->>ST: Validate(request)
+  ST->>RD: 1. Read(run.json, trace.json)
+  RD-->>ST: targets and CombinationSpaces
+  ST->>RS: 1. Resolve(target.json, targets)
+  RS-->>ST: TestableTargets
+  ST-->>CLI: GenerationPlan
+  CLI->>ST: Run(plan)
+  ST->>SD: remove the outputs of an earlier test generation (R33)
+  loop until the generator ends or the User cancels
+    ST->>G: 2. next TestCases
+    ST->>ST: TestCodeWriter writes them as a batch of test methods
+    ST->>CC: 3. Check(batch)
+    CC-->>ST: tests that compile, TEST_COMPILE_ERROR faults
+    ST->>ST: TestProjectWriter appends them to the temporary sources, SessionDirectory to the temporary tests.json
+  end
+  ST->>SD: move the sources to tests/, write tests.json, results.json, run.json
+  ST->>ST: remove .dotreplay/generation/ (R33)
+  ST-->>CLI: StageReport
+  CLI->>SD: write Manifest
+```
+
+**Validation order.** Step 1 checks, in this order:
+
+1. `trace.json` and `run.json` exist (1.a).
+2. Both are valid, and the Manifest's analysis entry, if any, is not `FAILED` (1.b).
+3. `.dotreplay/target.json` exists (1.a) and is valid (1.b).
+4. The Target application and every Target method still resolve (1.b).
+
+When `--run-dir` does not exist, the stage reports `MISSING_ANALYSIS_OUTPUT` and writes nothing. When validation fails, `GenerationStage.Validate` removes the outputs of an earlier test generation, writes `run.json` with status `failed` through `RunSummaryUpdater`, if `run.json` can be read, and throws a `StageError`.
+
+**Cancellation.** When the User cancels, the stage stops after the current test and keeps the tests that passed the compile check. It drops the batch that is not yet checked, because those tests may not compile. If the User cancels during `Validate`, `Validate` removes the outputs of an earlier test generation and writes an empty `tests.json` and `results.json`. It then writes `run.json` with status `failed` and `counts.tests` 0, if `run.json` can be read, and throws `StageError(CANCELLED)`. The Cli records `CANCELLED` as `PARTIAL`, as [errors.md](errors.md) requires.
+
+**Unexpected exceptions.** Any unexpected exception in the stage becomes `INTERNAL_ERROR`. An unexpected failure that the Cli raises outside the stage is passed to `GenerationStage.Fail`, which writes `run.json` in the same way. So the Cli itself never writes `run.json`.
+
+#### Interface design
+
+```csharp
+// Generation module: generators are built in, never loaded from user assemblies.
+public interface ITestGenerator
+{
+    string Name { get; }                                   // e.g. "exhaustive"
+    GeneratorOutput Generate(GenerationContext context, CancellationToken cancellation);
+}
+
+public sealed record GenerationContext(
+    IReadOnlyList<TestableTarget> Targets,                 // by targetId
+    IReadOnlyList<CombinationSpace> Spaces,                // one per Target method and typeArguments
+    int MaxArgumentCombinations,                           // over all Target methods
+    IReadOnlySet<int> ClaimedCalls);                       // calls in tests of the concurrency generator; empty until O1
+    // O1 adds the threads and findings that the concurrency generator reads.
+
+public sealed record GeneratorOutput(
+    IEnumerable<TestCase> Tests,                           // lazy, in tests.json order
+    LimitReport? Limit);                                   // set when the limit leaves combinations out (flow 2.a);
+                                                           // known before the first test
+
+public sealed record TestCase(
+    string TestId,                                         // "Com.Example.CalculatorTest#TestAdd_Scenario1"
+    TestableTarget Target,
+    TypeArguments? TypeArguments,                          // from trace.json typeArguments
+    IReadOnlyList<ContractValue> Values,                   // by captureId, from entry snapshots
+    IReadOnlyList<int> CallIndices);                       // ascending; empty for a synthetic test
+
+public sealed class GenerationStage(
+    TargetResolver resolver, IReadOnlyList<ITestGenerator> generators,
+    CompileChecker compiler, SessionDirectory session)
+{
+    public GenerationPlan Validate(GenerationRequest request, CancellationToken cancellation);  // throws StageError
+    public StageReport Run(GenerationPlan plan, CancellationToken cancellation);
+        // returns COMPLETE or PARTIAL; throws StageError for an error that keeps no output
+    public void Fail(string runDirectory, StageError error);
+        // an error the Cli raises outside the stage: removes the earlier outputs, writes the failed run.json
+}
+
+public sealed record GenerationRequest(
+    string RunDirectory, int MaxArgumentCombinations, string Generator,
+    StageReport? Analysis);                                // the Manifest's analysis entry; null if there is none
+```
+
+`GenerationPlan` can only be created by `Validate`. The stage uses these `Core` types:
+
+- `SessionDirectory`. It also reads the calls of `trace.json` one at a time, and writes `tests.json` one test at a time into a temporary file.
+- `TargetApplication`, read from `.dotreplay/target.json`.
+- `MethodSignature`.
+- `ContractValue`, the contract's value model.
+- `StageError` and `StageReport`.
+
+#### Class design
+
+```mermaid
+classDiagram
+  class ITestGenerator {
+    <<interface>>
+    +Name string
+    +Generate(context, cancellation) GeneratorOutput
+  }
+  class GenerationStage {
+    +Validate(request, cancellation) GenerationPlan
+    +Run(plan, cancellation) StageReport
+    +Fail(runDirectory, error)
+  }
+  ITestGenerator <|.. ExhaustiveGenerator
+  ITestGenerator <|.. ConcurrencyGenerator
+  GenerationStage --> AnalysisOutputReader
+  GenerationStage --> TargetResolver
+  GenerationStage --> ITestGenerator
+  GenerationStage --> TestCodeWriter
+  GenerationStage --> CompileChecker
+  GenerationStage --> TestProjectWriter
+  GenerationStage --> RunSummaryUpdater
+  AnalysisOutputReader --> CombinationSpace
+  ExhaustiveGenerator --> CombinationSpace
+  ExhaustiveGenerator --> TestNaming
+  TestCodeWriter --> ValueRebuilder
+  TestCodeWriter --> SourceLocator
+```
+
+All classes are in the Generation module.
+
+| Class | Responsibility |
+| --- | --- |
+| `GenerationStage` | <ul><li>Validates in the order given under Flow.</li><li>Removes the outputs of an earlier test generation (R33).</li><li>Runs the concurrency generator (O1), then the selected generator.</li><li>Passes their tests in batches through `TestCodeWriter` and `CompileChecker` to `TestProjectWriter`, and writes the outputs.</li><li>Reports `PARTIAL` when the limit left combinations out or a test was removed.</li><li>Writes the failed `run.json` of an error.</li></ul> |
+| `AnalysisOutputReader` | Reads `run.json`, then `trace.json` call by call, never the whole file at once. <ul><li>Checks `schemaVersion` 1, `language` `dotnet`, the contract's rules 1, 2, 3 and 9, and `counts.calls` (rule 7). A violation is `INVALID_ANALYSIS_OUTPUT`.</li><li>Replaces a `ref` that points into another captured value of the same snapshot by a copy of that object, so that each value stands alone.</li><li>Groups the calls by Target method and `typeArguments`, and builds one `CombinationSpace` per group from their entry snapshots.</li><li>Keeps `threads` and `findings` for the concurrency generator (R30).</li></ul> |
+| `TargetResolver` | Resolves each Target method of `run.json` with Roslyn, in the assembly named by `.dotreplay/target.json`. It converts the signature with the same rules as `AssemblyInspector` of the analysis, and a shared test checks that both resolve it alike. It returns a `TestableTarget` with: <ul><li>whether the method is static, and whether the test project can access it;</li><li>its parameter modifiers and its return shape: value, `void`, `Task`/`ValueTask`, iterator or async iterator;</li><li>how to create the receiver: its parameterless constructor, else an uninitialized object; none for an abstract type or an interface;</li><li>each captured field: static, `readonly`, accessible.</li></ul> A missing assembly or Target method is `INVALID_ANALYSIS_OUTPUT`, and the User runs the analysis again. |
+| `CombinationSpace` | Immutable. For one group, it holds the distinct entry values of each captured argument and field, in the order of their first call. Values are compared by content, with object `id`s renumbered. <ul><li>Combinations are numbered by their position in the product (a `BigInteger`); the first `captureId` varies slowest.</li><li>It also lists the positions of the recorded calls, with their `callIndex`.</li><li>An `out` parameter is not a dimension.</li></ul> |
+| `ExhaustiveGenerator` | Exhaustive combinatorial testing (R31). <ul><li>Keeps the combinations of recorded calls of all Target methods first. Then it fills the rest of the `maxArgumentCombinations` limit with synthetic combinations, one Target method after another in `targetId` order.</li><li>If the recorded combinations alone exceed the limit, it keeps the first ones in `targetId` order, then product order.</li><li>It works out which positions to emit from the spaces, without walking the whole product, and emits each Target method's tests in product order.</li><li>A test's `callIndices` are the recorded calls with its combination, without the `ClaimedCalls`.</li></ul> |
+| `ConcurrencyGenerator` | O1. One test per Finding, as in the SharpDetect experiment. It replays the Finding's calls on their threads, started together. A deadlock fails on a timeout, and a data race on a lost update. O1 decides where its tests go in `tests.json` and whether they count toward the limit. Until O1, the stage prints a warning that `findings` get no tests, and `threads` are not used (R8 open). |
+| `TestNaming` | Pure. The `testId` is `<namespace>.<type>Test#Test<method>_Scenario<n>`. `<n>` is the combination's 1-based position in the product of its Target method. The part before `#` is the test class and the part after it the test method, so that test running can find the test. <ul><li>Nested types are joined with `_`, and a generic type gets its arity, e.g. `Box_1Test`.</li><li>The groups of a generic Target method follow one another in the order of their first call.</li><li>Overloaded Target methods of one type add the simple names of their parameter types, e.g. `TestAdd_Int32_Int32_Scenario1`. Every character that is not a letter, a digit or `_` becomes `_`. If two names still clash, the `targetId` is added.</li></ul> A `testId` depends only on its combination, so it also stays the same when the limit changes. This goes beyond rule 5. |
+| `ValueRebuilder` | Pure. Turns a contract value into C# that creates it: <ul><li>a literal for a `primitive` or `string` value, also for one the contract writes as a string (a large integer, `NaN`, `±Infinity`, a `char`); an enum as a cast of its number; `null`;</li><li>arrays;</li><li>collections of `System.Collections`, `.Generic` and `.Concurrent`, filled through their add method;</li><li>objects, created like a receiver, with each recorded field set;</li><li>`ref` and `cycle`, which reuse the object already created.</li></ul> It returns a skip reason instead for a `skipped`, `truncated` or `text` value, an array with `length`, a missing snapshot key, a delegate and a reflection type. |
+| `TestCodeWriter` | Pure. Writes one xUnit test method per `TestCase`. <ul><li>The test creates the receiver and the values, sets the captured fields, and calls the Target method once: directly when the test can access it, else through `ReplaySupport`.</li><li>It writes `[Fact(Skip = reason)]` when a value, a static `readonly` field or the receiver cannot be rebuilt.</li><li>A comment names the recorded calls the test reproduces, or says that it is synthetic, and gives the Target method's source line (R12).</li></ul> |
+| `SourceLocator` | Finds the file and first line of each Target method in the portable `.pdb` next to the assembly. The path is relative to the source folder; without a source folder it is absolute. Without a `.pdb`, the comment has no source reference. |
+| `CompileChecker` | Compiles a batch of tests together with `ReplaySupport.cs`, in memory with Roslyn, with the references and language version of the test project. <ul><li>Removes each test with a compile error and reports `TEST_COMPILE_ERROR` with its first error.</li><li>Compiles the batch again until it is clean.</li><li>An error outside a test method is a defect of the System (`INTERNAL_ERROR`).</li></ul> |
+| `TestProjectWriter` | Appends each checked batch to the class files in the working folder `.dotreplay/generation/`, and writes `ReplaySupport.cs` and the project file. At the end, it moves the project to `tests/`. |
+| `RunSummaryUpdater` | Pure. Edits `run.json` as read. It changes only `counts.tests`, `status` and `error` (see Output), so that it keeps every key it does not know. |
+
+#### Generated test project
+
+`tests/` belongs to DotReplay. It holds a test project that the User can also open and debug in an IDE.
+
+- **`DotReplay.GeneratedTests.csproj`:**
+  - It targets `net8.0`, with pinned xUnit versions, the same ones that `CompileChecker` uses.
+  - It references the Target application's assembly at its original path, and the other assemblies of its folder. So the next `run-tests` tests the User's rebuilt fix.
+  - Its build output goes to `.dotreplay/build/`.
+- **`ReplaySupport.cs`:** helpers shared by the tests. They:
+  - create an object, through its parameterless constructor or uninitialized;
+  - set a field by reflection;
+  - call a non-public method by reflection, and rethrow the original exception with `ExceptionDispatchInfo`, so that the test fails as it would with a direct call.
+
+  The file also turns off parallel test execution, because tests set static fields.
+- **`<namespace>.<type>Test.cs`:** one file per test class.
+
+The Calculator's first test:
+
+```csharp
+// Reproduces call 0 of Com.Example.Calculator.Add(int,int), Calculator.cs line 5.
+[Fact]
+public void TestAdd_Scenario1()
+{
+    var receiver = new global::Com.Example.Calculator();
+    receiver.Add(1, 2);
+}
+```
+
+**A test passes when the call returns, and fails when it throws** (`failed` in `results.json`).
+- An `async` call is awaited, and an iterator is enumerated to its end.
+- The test asserts nothing about the return value or the exit snapshot, because those record the behaviour of the bug.
+- A test that hangs is stopped by test running (`TEST_TIMEOUT`).
+
+#### Output
+
+- **`tests.json`:**
+  - One entry per checked test, in the order generated: by `targetId`, then in product order.
+  - `callIndices` are ascending, and each call is in at most one test (rule 4). A call whose combination the limit left out, or whose test did not compile, is in no test.
+  - `testId`s are unique and stable (rule 5).
+- **The test sources in `tests/`.** They are not part of the contract.
+- **`results.json`:** written empty (`"results": []`), so that no result of an earlier Test suite remains.
+- **`run.json`:**
+  - `counts.tests` is the number of tests in `tests.json` (rule 7, postcondition 1), also after `CANCELLED`.
+  - After an error of this stage, `status` is `failed` and `error` is `"<CODE>: <message>"` (rule 8).
+  - The limit, a `TEST_COMPILE_ERROR` fault and a skipped test do not change `status`.
+  - Otherwise `status` and `error` come from the Manifest's analysis entry:
+
+| Analysis entry | `status` | `error` |
+| --- | --- | --- |
+| `COMPLETE`, or `PARTIAL` without a code (the `maxCalls` limit) | `ok` | removed |
+| `PARTIAL` with a code (`TIMEOUT`, `TARGET_CRASHED`, `CANCELLED`) | `failed` | the analysis's `"<code>: <message>"` |
+| no entry, or an unreadable Manifest | kept as found, so an error of an earlier test generation can remain | kept as found |
+
+For this, the controller must keep the code and message in the Manifest entry of a `PARTIAL` analysis.
+
+**Write order** is the one in the Flow diagram. The first removal covers the outputs listed in [Stages](#stages) (postcondition 2) and a working folder left by an earlier run. The tests go through a pipeline into `.dotreplay/generation/` (R22). The final writes happen also when the stage stops early, each atomically (`tests.json` by renaming its temporary file), and the controller writes the Manifest last (R28).
+
+**Warnings and messages.**
+- Each `TEST_COMPILE_ERROR` is printed as a warning to the standard error output.
+- The `PARTIAL` message of the Manifest gives:
+  - the number of combinations that the limit left out;
+  - the number of recorded calls without a test;
+  - the number of tests removed.
+
+#### Failures
+
+This section describes who raises each error and fault of [errors.md](errors.md) in the test generation stage, and what each one writes. "Removed" means that the Test suite and `results.json` of an earlier run are removed and none is written. When `--run-dir` does not exist, nothing is written.
+
+| Code | Raised by | Manifest | `run.json` | Test suite | Exit code |
+| --- | --- | --- | --- | --- | --- |
+| `INVALID_ARGUMENTS` | `Cli` | not written | not written | not changed | 1 |
+| `MISSING_ANALYSIS_OUTPUT` | `GenerationStage` | `FAILED` | `failed`, if it can be read | removed | 1 |
+| `INVALID_ANALYSIS_OUTPUT` | `AnalysisOutputReader`, `TargetResolver`, `GenerationStage` | `FAILED` | `failed`, if it can be read | removed | 1 |
+| `CANCELLED` | `Cli` (Ctrl+C) → `GenerationStage` | `PARTIAL` | `failed`, with `counts.tests` | the tests checked so far | 130 |
+| `SESSION_DIRECTORY_ERROR` | `SessionDirectory` | `FAILED`, if it can be written | `failed`, if it can be written | removed | 1 |
+| `INTERNAL_ERROR` | `GenerationStage`, `CompileChecker`, or `Cli` outside the stage through `GenerationStage.Fail` | `FAILED` | `failed`, if it can be read | removed | 1 |
+| the limit leaves combinations out (no error code) | `ExhaustiveGenerator` | `PARTIAL` | as without an error | the tests within the limit | 0 |
+| fault `TEST_COMPILE_ERROR` | `CompileChecker` | `PARTIAL` | as without an error | without the test | 0 |
+| a value that cannot be rebuilt (no error code) | `ValueRebuilder`, `TestCodeWriter` | `COMPLETE` | as without an error | the test, skipped | 0 |
+
+#### Limitations and open points
+
+- **Oracle:** a test fails only when the Target method throws or hangs. A wrong result that throws nothing passes. An exception that the method throws on purpose fails the test.
+- **Limit:** synthetic combinations fill the limit in `targetId` order, so later Target methods may get only the tests of their recorded calls.
+- **Receiver:** its runtime type is not recorded. So the Target method's declaring type is created, and only the captured fields are set. Instance Target methods of abstract types and interfaces get skipped tests.
+- Values not rebuilt (skipped tests)
+- **Identity:** two captured values that referred to the same object are rebuilt as two objects. A collection's comparer is not recorded, so the default one is used.
+- **Static state:** captured static fields are set but not restored, and other static state is shared by the tests of one process. How tests are isolated is decided in Test Running.
+- **Enums:** an enum is rebuilt as a cast of its number. This depends on the open point "Value encoding" of the analysis.
+- **`async void` Target methods** cannot be awaited. Whether a later exception fails the test is to be verified in M2.
+- **Shared frameworks:** the test project uses only `Microsoft.NETCore.App`. Target applications on ASP.NET Core or Windows Desktop are to be verified in M2.
+- **NuGet:** building the test project restores the pinned xUnit packages. This needs network access or a local package cache.
+- **Compile check:** it compiles against the `net8.0` reference assemblies, and the build compiles against the SDK's. A test that passes the check but not the build fails in test running (see the analysis limitation "Test running").
+- **R12:** the source reference is only a comment in the test source. Contract v1 has no key for it in `tests.json`, so whether the front end can use it is open.
+- **R32:** no filter removes useless tests yet, and what makes a test useless is not defined.
+- **Memory:** the distinct values of every captured argument and field are held in memory while the stage runs.
+
+### Test Running
+
+<!-- TODO: write detailed Test running specification -->

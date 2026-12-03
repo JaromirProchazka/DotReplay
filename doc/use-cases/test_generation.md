@@ -2,18 +2,18 @@
 
 - **Requirements covered:** R4, R22, R26, R28, R31, R33
 - **Preconditions:**
-  1. An analysis output file exists.
+  1. The analysis stage wrote the analysis output file, `run.json` and `.dotreplay/target.json`.
 
 ## Basic Flow
 
-1. System validates the analysis output file.
+1. System validates the analysis output file, `run.json` and `.dotreplay/target.json`, and checks that the Target application and the Target methods they name still exist and that the Manifest does not record the analysis stage as `FAILED`.
 2. System incrementally generates the tests from the Argument values, up to `maxArgumentCombinations` tests. It does not generate them all at once in memory, but continuously writes them through a pipeline to a temporary file, which replaces `tests.json` when the stage ends, also when it stops early, so that `tests.json` is always a complete JSON file (R22, R28).
 3. System runs a per-test compile check, so that one bad test does not fail the whole run.
 
 ## Alternative Flows
 
-- 1.a. The analysis output file does not exist; System terminates with the `MISSING_ANALYSIS_OUTPUT` error and an error message. `run.json`, if it can be read, gets status `failed` with the error.
-- 1.b. The analysis output file is invalid; System terminates with the `INVALID_ANALYSIS_OUTPUT` error and an error message. `run.json`, if it can be read, gets status `failed` with the error.
+- 1.a. The analysis output file, `run.json` or `.dotreplay/target.json` does not exist; System terminates with the `MISSING_ANALYSIS_OUTPUT` error and an error message. `run.json`, if it can be read, gets status `failed` with the error.
+- 1.b. The analysis output file, `run.json` or `.dotreplay/target.json` is invalid, the Target application or a Target method they name no longer exists, or the Manifest records the analysis stage as `FAILED`; System terminates with the `INVALID_ANALYSIS_OUTPUT` error and an error message. `run.json`, if it can be read, gets status `failed` with the error.
 - 1.c. The command-line options are invalid (an unknown option, a missing value or a value of the wrong form); System terminates with the `INVALID_ARGUMENTS` error and an error message. Nothing in the Session directory is written or removed, not even the Manifest.
 - 2.a. System reaches the `maxArgumentCombinations` limit; the output is still valid for test running, but the Manifest records it as `PARTIAL`.
 - 2.b. The analysis output file holds no calls; System generates an empty Test suite. The output stays `COMPLETE`.

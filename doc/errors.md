@@ -44,8 +44,8 @@ Every error of test generation except `INVALID_ARGUMENTS`, which writes nothing,
 
 | Code | Meaning | Manifest status | Source |
 | --- | --- | --- | --- |
-| `MISSING_ANALYSIS_OUTPUT` | The analysis output file does not exist. | `FAILED` | [test_generation.md](use-cases/test_generation.md) 1.a |
-| `INVALID_ANALYSIS_OUTPUT` | The analysis output file is invalid. | `FAILED` | [test_generation.md](use-cases/test_generation.md) 1.b |
+| `MISSING_ANALYSIS_OUTPUT` | The analysis output file, `run.json`, or the backend-private `.dotreplay/target.json` that the analysis stage writes with them, does not exist. | `FAILED` | [test_generation.md](use-cases/test_generation.md) 1.a |
+| `INVALID_ANALYSIS_OUTPUT` | The analysis output file, `run.json` or `.dotreplay/target.json` is invalid, or the Target application named in `.dotreplay/target.json` or a Target method named in `run.json` no longer exists, or the Manifest records the analysis stage as `FAILED`. | `FAILED` | [test_generation.md](use-cases/test_generation.md) 1.b |
 
 ### Test running
 
