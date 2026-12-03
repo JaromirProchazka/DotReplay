@@ -54,8 +54,10 @@ This stage is the contract's `run-tests` command. Every error of test running, a
 | Code | Meaning | Manifest status | Source |
 | --- | --- | --- | --- |
 | `MISSING_TEST_SUITE` | The Test suite does not exist. | `FAILED` | [tests_run.md](use-cases/tests_run.md) 1.a |
+| `INVALID_TEST_SUITE` | `tests.json` is invalid: it is not valid JSON, its `schemaVersion` is not 1, it has no `tests` array, or a `testId` is missing, repeated or not of the form `<test class>#<test method>`. | `FAILED` | [tests_run.md](use-cases/tests_run.md) 1.c |
 | `INVALID_TEST_LIST` | The List of selected tests is invalid. | `FAILED` | [tests_run.md](use-cases/tests_run.md) 2.a, R20 |
 | `TEST_RUN_CRASHED` | The test running crashed. The test results and Traces collected so far are kept, `results.json` gets a top-level `error`, and the System terminates gracefully with exit code `1`, because not all selected tests were executed. | `PARTIAL` | [tests_run.md](use-cases/tests_run.md) 3.a, R26 |
+| `TEST_BUILD_FAILED` | The test project of the Test suite does not build (e.g. because the User changed a Target method's signature or the NuGet packages cannot be restored), or its build lacks a selected test. No test is run, and the top-level `error` of `results.json` gives the build errors or the missing tests. | `FAILED` | [tests_run.md](use-cases/tests_run.md) 3.c, [pipeline_run.md](use-cases/pipeline_run.md) 4.c, R26 |
 
 ## Faults
 

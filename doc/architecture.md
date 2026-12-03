@@ -386,7 +386,7 @@ classDiagram
 | `AssemblyInspector` | Instrumentation | Reads the assembly with Mono.Cecil, converts each signature into Mono.Cecil's form, resolves every Target method and field, binds the fields to the Target methods that can read them (see [Inputs](#inputs)), and reports **all** missing ones at once (flow 3.a). A generic Target method resolves to its open definition. For an `async` or iterator method, it also finds the compiler-generated state machine type from the method's `AsyncStateMachine`, `IteratorStateMachine` or `AsyncIteratorStateMachine` attribute. It keeps each method's metadata token, so that Mono.Cecil types never reach `Core`. |
 | `Weaver` | Instrumentation | `Enter(targetId, typeArguments, values)` returns a call id, which is passed to `Exit(callId, values)` and `Threw(callId, values, exception)`. The values are the arguments, then the bound fields. A value that cannot be boxed is not passed, and the Recorder writes it as `skipped` with its declared type (`UNSUPPORTED`): a `ref`, `out` or `in` parameter, a ref struct such as `Span<T>`, a pointer or a `TypedReference`. Per method shape: <ul><li>**Ordinary:** `Enter` at the start. The body is wrapped in two nested protected blocks. The inner one has an exception filter that stores the exception in a local and returns `false`, so it never catches the exception. The outer one has a `fault` block, which runs after the method's own `finally` blocks and calls `Threw` with the stored exception. So the exception handling of the Target application is unchanged, and the exit snapshot shows the state after the `finally` blocks. Every `ret` leaves to one exit block after the protected blocks, which calls `Exit`.</li><li>**Generic** (method or type): the open definition is woven once. Values are boxed with `box !T`/`box !!T`, and the call's type arguments are passed with `ldtoken !T`/`!!T` and `Type.GetTypeFromHandle`. Fields of a generic type are referenced through the instantiation of the Target method's own type, or of the base type it derives from.</li><li>**`async`:** `Enter` runs in the kick-off method, which still holds the arguments, and the call id is stored in a field added to the state machine before `Start`. In `MoveNext`, `Exit` runs before the builder's `SetResult` and `Threw` before `SetException`. The exit is recorded when the task completes, possibly on another thread. A task that never completes leaves the call unfinished.</li><li>**Iterator:** `Enter` runs in the stub, and the call id is stored in a field added to the iterator; `GetEnumerator` copies it when it creates a new enumerator. `Exit` runs when `MoveNext` returns `false` or `Dispose` is called before the end, and `Threw` when `MoveNext` throws, through the same filter and `fault` blocks. A call enumerated more than once ends more than once; `TraceBuilder` keeps its earliest end. An iterator that is never enumerated leaves the call unfinished.</li></ul> The woven code adds no synchronization: no lock and no write to a shared static field; the call id lives in a local or in the added field. It writes new symbols, so that the `.pdb` matches the rewritten assembly. |
 | `ApplicationDeployer` | Instrumentation | Copies the Target application to `.dotreplay/instrumented/`, replaces the woven assembly, and loads the Recorder through `DOTNET_STARTUP_HOOKS`, so that `deps.json` stays unchanged also for applications with NuGet dependencies. |
-| `TargetProcessRunner` | Instrumentation | Starts `dotnet <assembly>` with an argument list (no shell), waits up to the timeout, and kills the whole process tree when the timeout fires or the cancellation is requested. |
+| `TargetProcessRunner` | Instrumentation | Starts `dotnet` with the arguments of a `ProcessLaunch` (for the analysis, the Target application's assembly and arguments) as an argument list (no shell), waits up to the timeout, and kills the whole process tree when the timeout fires or the cancellation is requested. |
 | `RecordingReader` | Instrumentation | Merges the per-thread recording files into one `Recording`. Each file is already in start order, so they are merged without loading them whole; the first `maxCalls` calls in start order and their ends are kept. Drops a last line that was cut off by a kill. Reports whether there is a `start` event, i.e. whether the Recorder loaded. |
 
 #### Recorder runtime
@@ -473,7 +473,7 @@ For `PARTIAL`, the error code and message are still printed to the standard erro
 - **Start order:** calls that start on different threads at nearly the same time are ordered only as precisely as the timestamp. Such calls are concurrent, so either order is valid.
 - **Start-up time (R15):** the Target application is woven again on every run. Caching the instrumented copy is left to O2.
 - **Value encoding:** how enums and integers too large for JSON numbers are written is not specified yet.
-- **Test running:** a Test suite that no longer compiles, e.g. after the User changed a signature, has no own error code and is reported as `INTERNAL_ERROR`.
+- **Test running:** a Test suite that no longer builds, e.g. after the User changed a signature, cannot be run: test running reports `TEST_BUILD_FAILED` with the build errors (see [Test Running](#test-running)). After a changed signature, the User starts a new full run.
 
 ### Test Generation
 
@@ -790,4 +790,299 @@ This section describes who raises each error and fault of [errors.md](errors.md)
 
 ### Test Running
 
-<!-- TODO: write detailed Test running specification -->
+This section implements the [tests_run.md](use-cases/tests_run.md) use case. The table under Flow maps each of its steps, alternative flows and postconditions to the class that carries it out.
+
+> **NOTE:** This section specifies how the stage is built. It covers R5, R11, R20, R23, R26, R27, R28 and R33. The stage is the contract's `run-tests` command.
+>
+> In the full run, the design reproduces the Calculator `results.json` of the mock in [`demo/mock_dotreplay/`](../demo/mock_dotreplay), except `durationMs`. Every test runs in its own process, which settles the test generation's open point "Static state".
+
+#### Inputs
+
+| Option | Run configuration key | Meaning | Default |
+| --- | --- | --- | --- |
+| `--run-dir` | | The Session directory. Required. The full run uses `--output-dir` instead. | |
+| `--test` (repeatable) | | A `testId` of the List of selected tests. Only `run-tests` takes it. | all tests |
+| `--test-timeout` | `testTimeoutSeconds` | The longest time one test may run, the start-up of its test host included (R27). | the stored timeout, else 10 s |
+
+**Options.** `run-tests` takes its options from the command line only. The full run reads `--test-timeout` from the command line or from the Run configuration, and runs all tests. A timeout that is not a positive integer is reported with `INVALID_ARGUMENTS`. `--test-timeout` is a DotReplay addition to the contract's `run-tests`. A client that follows the contract never passes it, so a test running that is given a timeout stores it in `.dotreplay/test-running.json` once validation has passed, and later test runnings without the option use it.
+
+**What the stage reads:**
+
+- `tests.json`.
+- The test project in `tests/`, through the build (see [Generated test project](#generated-test-project)). It references the Target application's assembly at its original path, so the stage needs no file of the analysis.
+- `results.json`, for the earlier results. One that cannot be read counts as having no results, and the stage prints a warning.
+- `.dotreplay/test-running.json`, for the stored timeout. One that cannot be read, or whose value is not a positive integer, counts as absent, and the stage prints a warning.
+
+It does not read `run.json`, `trace.json`, `.dotreplay/target.json` or the Manifest, and it never writes `run.json` (rule 8).
+
+#### Components
+
+```mermaid
+flowchart LR
+  CLI["Cli: controller"] --> STAGE
+  subgraph RUN["Running"]
+    STAGE["TestRunningStage"]
+    READER["TestSuiteReader"]
+    SEL["TestSelection"]
+    BLD["TestProjectBuilder"]
+    HR["TestHostRunner"]
+    UPD["ResultsUpdater"]
+    HOSTDLL["DotReplay.TestHost.dll"]
+  end
+  subgraph INS["Instrumentation"]
+    RUNR["TargetProcessRunner"]
+  end
+  CORE["Core: contract model, SessionDirectory, ProcessLaunch"]
+  SDK["dotnet build"]
+  TESTS[("tests/: generated test project")]
+  BUILD[(".dotreplay/build/: test assembly")]
+  HOST["Test host process, one per test"]
+  STAGE --> READER
+  STAGE --> SEL
+  STAGE --> BLD
+  STAGE --> HR
+  STAGE --> UPD
+  BLD --> RUNR
+  HR --> RUNR
+  RUNR -- "starts" --> SDK
+  SDK -- "builds" --> TESTS
+  SDK -- "writes" --> BUILD
+  RUNR -- "starts" --> HOST
+  HOSTDLL -. "runs inside" .-> HOST
+  HOST -- "loads" --> BUILD
+  HOST -- "result file" --> HR
+  RUN --> CORE
+  INS --> CORE
+```
+
+Running references `Core`, and `Instrumentation` only for `TargetProcessRunner`, so `run-tests` never needs the recording instrumentation, as the contract requires. It references neither Generation nor Roslyn (R11, R23). It finds the test project at `tests/DotReplay.GeneratedTests.csproj` and splits each `testId` at its first `#` into the test class and the test method, as [Test Generation](#test-generation) writes them. `DotReplay.TestHost.dll` is described under Test host.
+
+#### Flow
+
+The numbers are the steps of [tests_run.md](use-cases/tests_run.md).
+
+```mermaid
+sequenceDiagram
+  participant CLI as Cli
+  participant ST as TestRunningStage
+  participant RD as TestSuiteReader
+  participant B as TestProjectBuilder
+  participant H as TestHostRunner
+  participant SD as SessionDirectory
+  CLI->>CLI: parse options into TestRunRequest
+  CLI->>ST: Validate(request)
+  ST->>RD: 1. Read(tests.json)
+  RD-->>ST: TestSuite
+  ST->>ST: 1. the test project exists, 2. TestSelection.Select, resolve the timeout
+  ST-->>CLI: TestRunPlan
+  CLI->>ST: Run(plan)
+  ST->>SD: remove a working folder left by an earlier run (R33), store a given timeout
+  ST->>B: 3. Build(tests/)
+  B-->>ST: BuiltTestSuite
+  ST->>H: 3. List(built suite)
+  H-->>ST: the testIds of the build
+  loop each selected test in tests.json order, until a crash or a cancellation
+    ST->>H: 3. Run(testId, timeout)
+    H-->>ST: 4. HostOutcome
+  end
+  ST->>SD: 4. write results.json through ResultsUpdater, remove .dotreplay/running/
+  ST-->>CLI: StageReport
+  CLI->>SD: write Manifest
+```
+
+**Validation order.** `Validate` checks, in this order:
+
+1. The directory named by `--run-dir` exists. Otherwise the stage reports `MISSING_TEST_SUITE` and writes nothing.
+2. `tests.json` exists (1.a).
+3. `tests.json` is valid (1.c).
+4. The test project `tests/DotReplay.GeneratedTests.csproj` exists, unless `tests.json` has no tests (1.a).
+5. Every `--test` value is a `testId` of `tests.json` (2.a).
+
+It then resolves the timeout: `--test-timeout`, else the stored timeout, else 10 s. When a check fails, `Validate` writes the top-level `error` of `results.json` through `ResultsUpdater`, keeps the earlier results, and throws a `StageError`.
+
+**Running the tests.** `Run` builds the test project and asks the test host, with the timeout, for the tests of the build (`List`). A selected test that the build lacks is reported with `TEST_BUILD_FAILED` (3.c). If `List` times out or crashes, the stage ends with `TEST_RUN_CRASHED` before any test ran. Then `Run` runs each selected test in its own test host process, one after another, in `tests.json` order. `TestHostRunner` decides the outcome in this order:
+
+| Outcome of the test host | Result of the test | The stage |
+| --- | --- | --- |
+| It wrote its result file, however the process ended afterwards. | `passed`, `failed` or `skipped`, as the test host reports | continues |
+| The User cancelled, and the process tree was killed (\*.a). | none; the earlier result is kept | stops with `CANCELLED` |
+| The timeout fired, and `TargetProcessRunner` killed the process tree (3.b). | `timeout`, fault `TEST_TIMEOUT` | continues |
+| It ended in any other way, e.g. by a `StackOverflowException` or `Environment.Exit` in the Target method (3.a). | `error` | stops with `TEST_RUN_CRASHED`; the tests not run keep their earlier results |
+
+An empty Test suite is not built: the stage writes `results.json` with no results and reports `COMPLETE`. When tests timed out and nothing else went wrong, the `StageReport` is `PARTIAL` without an error code, so the exit code is `0`.
+
+**Cancellation.** `Validate` is short and does not watch the cancellation. `Run` checks it before the build and before each test, and passes it to `TargetProcessRunner`, which kills the build or the test host. The results collected so far are written with the top-level `error`.
+
+**Unexpected exceptions.** Any unexpected exception in the stage becomes `INTERNAL_ERROR`. An error that keeps no output (`FAILED`) writes the top-level `error` and keeps the earlier results, also when some tests already ran; their fresh results are dropped. An error that the Cli raises outside the stage, i.e. `INVALID_ARGUMENTS` when `--run-dir` names an existing directory, or `INTERNAL_ERROR`, is passed to `TestRunningStage.Fail`, which writes `results.json` in the same way. So the Cli itself never writes `results.json`.
+
+#### Interface design
+
+```csharp
+public sealed class TestRunningStage(
+    TestProjectBuilder builder, TestHostRunner host, SessionDirectory session)
+{
+    public TestRunPlan Validate(TestRunRequest request);       // throws StageError
+    public StageReport Run(TestRunPlan plan, CancellationToken cancellation);
+        // returns COMPLETE or PARTIAL; throws StageError for an error that keeps no output
+    public void Fail(string runDirectory, StageError error);
+        // an error the Cli raises outside the stage: writes the top-level error of results.json
+}
+
+public sealed record TestRunRequest(
+    string RunDirectory,
+    IReadOnlyList<string> SelectedTests,                       // the --test values; empty: all tests
+    TimeSpan? TestTimeout);                                    // null: not given
+
+public sealed record TestSuite(IReadOnlyList<string> TestIds); // in tests.json order
+
+public sealed record BuiltTestSuite(                           // in .dotreplay/build/
+    string Assembly, string DepsFile, string RuntimeConfig);
+
+public sealed class TestProjectBuilder(TargetProcessRunner runner)
+{
+    public BuiltTestSuite Build(string runDirectory, CancellationToken cancellation);
+        // throws StageError(TEST_BUILD_FAILED); OperationCanceledException when cancelled
+}
+
+public sealed class TestHostRunner(TargetProcessRunner runner, string testHostPath)
+{
+    public HostOutcome<IReadOnlySet<string>> List(BuiltTestSuite suite, string resultFile,
+                                                  TimeSpan timeout, CancellationToken cancellation);
+    public HostOutcome<TestResult> Run(BuiltTestSuite suite, string testId, string resultFile,
+                                       TimeSpan timeout, CancellationToken cancellation);
+}
+
+public abstract record HostOutcome<T>
+{
+    public sealed record Finished(T Value) : HostOutcome<T>;
+    public sealed record Cancelled : HostOutcome<T>;
+    public sealed record TimedOut : HostOutcome<T>;
+    public sealed record Crashed(int ExitCode) : HostOutcome<T>;
+}
+```
+
+`TestRunPlan` can only be created by `Validate`; it holds the run directory, the `TestSuite`, the selected tests, the resolved timeout and whether it was given. The stage uses these `Core` types:
+
+- `SessionDirectory`. It reads `tests.json`, `results.json` and `.dotreplay/test-running.json`, and writes `results.json` and `.dotreplay/test-running.json` atomically.
+- `ResultsFile`, the contract's model of `results.json`, with its entries `TestResult(TestId, TestStatus, DurationMs?, Message?, StackTrace?)` and `TestStatus { Passed, Failed, Error, Timeout, Skipped }`.
+- `StageError` and `StageReport`.
+- `ProcessLaunch` and `TargetRun` of `TargetProcessRunner`. A `ProcessLaunch` holds the arguments after `dotnet`, the working folder and the environment; here they are `build …` and `exec …`. A `TargetRun` holds the exit code, and whether the timeout fired or the cancellation was requested.
+
+#### Class design
+
+```mermaid
+classDiagram
+  class TestRunningStage {
+    +Validate(request) TestRunPlan
+    +Run(plan, cancellation) StageReport
+    +Fail(runDirectory, error)
+  }
+  class TestSuiteReader {
+    +Read(session)$ TestSuite
+  }
+  class TestSelection {
+    +Select(suite, selected)$ IReadOnlyList~string~
+  }
+  class TestProjectBuilder {
+    +Build(runDirectory, cancellation) BuiltTestSuite
+  }
+  class TestHostRunner {
+    +List(suite, resultFile, timeout, cancellation) HostOutcome
+    +Run(suite, testId, resultFile, timeout, cancellation) HostOutcome
+  }
+  class ResultsUpdater {
+    +WithResults(earlier, suite, results, error)$ ResultsFile
+    +WithError(earlier, error)$ ResultsFile
+  }
+  class TargetProcessRunner
+  class HostProgram
+  class XunitAdapter
+  TestRunningStage --> TestSuiteReader
+  TestRunningStage --> TestSelection
+  TestRunningStage --> TestProjectBuilder
+  TestRunningStage --> TestHostRunner
+  TestRunningStage --> ResultsUpdater
+  TestProjectBuilder --> TargetProcessRunner
+  TestHostRunner --> TargetProcessRunner
+  TestHostRunner ..> HostProgram : starts
+  HostProgram --> XunitAdapter
+```
+
+| Class | Module | Responsibility |
+| --- | --- | --- |
+| `TestRunningStage` | Running | <ul><li>Validates in the order given under Flow, and resolves the timeout.</li><li>Removes a working folder left by an earlier run (R33); one that cannot be removed is `SESSION_DIRECTORY_ERROR`. Stores a given timeout in `.dotreplay/test-running.json`.</li><li>Builds the test project, checks that the build has every selected test, and runs the tests one by one. The result file of `List` is `.dotreplay/running/list.json`, and that of the `n`-th selected test `.dotreplay/running/<n>.json`.</li><li>Maps each outcome as the table under Flow says, and reports `PARTIAL` when a test timed out.</li><li>Writes `results.json` through `ResultsUpdater`, also the `error` of a failure.</li></ul> |
+| `TestSuiteReader` | Running | Reads `tests.json`; a missing file is `MISSING_TEST_SUITE`. Checks only what test running needs: `schemaVersion` 1, a `tests` array, and that every `testId` is present, unique (rule 5) and of the form `<test class>#<test method>`. A violation is `INVALID_TEST_SUITE`. |
+| `TestSelection` | Running | Pure. Returns all tests when the List of selected tests is empty, and otherwise the selected tests in `tests.json` order, each once. Reports every `testId` that is not in `tests.json` at once (`INVALID_TEST_LIST`). |
+| `TestProjectBuilder` | Running | Runs `dotnet build` on `tests/DotReplay.GeneratedTests.csproj` through `TargetProcessRunner`, with no timeout. The build is quiet, uses no build server and no node reuse, so that no process outlives the stage, and logs its errors to `.dotreplay/running/build.log`. It builds on every run, so the tests run against the Target application's assembly as it is now, e.g. with the User's fix. A build that fails, also one that cannot start, e.g. without a .NET SDK, is `TEST_BUILD_FAILED`, with the error lines of the log, or with the exit code when the log is empty. |
+| `TestHostRunner` | Running | Starts one test host process per call through `TargetProcessRunner`, with the timeout: `dotnet exec --runtimeconfig <runtimeconfig.json> --depsfile <deps.json> <testHostPath> list …` or `… run …`, in `.dotreplay/build/`. Each call gets its own result file, so that a killed process cannot leave a result for another test. Turns the `TargetRun` and the result file into a `HostOutcome`, in the order of the table under Flow; this part is pure. |
+| `ResultsUpdater` | Running | Pure. Edits `results.json` as read, and changes only `results` and `error`. `WithResults` writes one result per test of `tests.json` that has one, in `tests.json` order: the fresh result, else the earlier one (rule 6). It sets `error.message` to `"<CODE>: <message>"` after an error and removes `error` otherwise. `WithError` keeps the earlier results as found and sets `error.message`. |
+
+#### Test host
+
+`DotReplay.TestHost.dll` runs inside the test host process, which loads the test assembly and, through it, the Target application. `TestHostRunner` starts it with the test project's `deps.json` and `runtimeconfig.json`, as `dotnet test` starts its own test host, so that the Target application's dependencies resolve as in the test project. It depends only on the .NET base class library and the xUnit runner library of the pinned xUnit version, which it loads from its own folder, never on `Core`, like the Recorder (see [Recorder runtime](#recorder-runtime)).
+
+| Class | Responsibility |
+| --- | --- |
+| `HostProgram` | The entry point, with two modes. `list <test assembly> <file>` writes `{ "testIds": [ … ] }` with the `testId`s of all tests of the assembly. `run <test assembly> <testId> <file>` runs that one test and writes its result as one entry of `results.json`. It writes the file atomically and then ends with `Environment.Exit(0)`, also when the test failed, so that a thread the Target method left running does not keep the process alive. While the test runs, `Console.Out` and `Console.Error` go to `TextWriter.Null`, so that the Target application's output does not mix with DotReplay's. |
+| `XunitAdapter` | Uses the runner API of the pinned xUnit version. It discovers the tests and names each one `<full name of the test class>#<test method>`. It runs the test whose class and method match, and maps xUnit's outcome: passed to `passed`; failed to `failed`, with `<exception type>: <message>` of the exception the test threw and xUnit's stack trace; skipped to `skipped`, with the skip reason. `durationMs` is xUnit's execution time. |
+
+#### Output
+
+**`results.json`:**
+
+- One result per test of `tests.json` that has one, in `tests.json` order (rule 6). The tests that ran get fresh results, and the other tests keep their earlier results (postcondition 2).
+- A test's Trace is the `message` and `stackTrace` of its result: the exception and the stack where the test failed. Contract v1 has no other key for it.
+- The top-level `error` is `{ "message": "<CODE>: <message>" }` after any error of the stage. It is removed after a test running without an error, also one with `TEST_TIMEOUT` faults (postcondition 3).
+
+| `status` | When | `durationMs` | `message` | `stackTrace` |
+| --- | --- | --- | --- | --- |
+| `passed` | the call returned | xUnit's | | |
+| `failed` | the test threw, in the Target method or while rebuilding its values | xUnit's | `<exception type>: <message>` | xUnit's |
+| `skipped` | the test is written `[Fact(Skip = reason)]` (see [Test Generation](#test-generation)) | | the reason | |
+| `timeout` | fault `TEST_TIMEOUT` | the timeout | `TEST_TIMEOUT: Timed out after <n> s` | |
+| `error` | the test host crashed during the test (`TEST_RUN_CRASHED`) | | `TEST_RUN_CRASHED: The test host ended with exit code <code> before the test finished.` | |
+
+**Backend-private files:**
+
+- `.dotreplay/test-running.json`: `{ "testTimeoutSeconds": <n> }`, the last timeout given to a test running. It is a setting, not an output of a run: test generation keeps it, test running does not remove it at its end, and the analysis removes it with `.dotreplay/` (R33).
+- `.dotreplay/running/`: the stage's working folder, with the result files of the test hosts and `build.log`. One left by an earlier run is removed before the build, and it is removed at the end, also after a failure (R33).
+- `.dotreplay/build/`: the build output of the test project, which an IDE also uses. It is not a working folder of the stage, and it is kept, so that the next build is incremental.
+
+**Messages.**
+- The stage prints one line per test with its status to the standard output, and at the end the number of tests per status.
+- Each `TEST_TIMEOUT` is printed as a warning to the standard error output.
+- The `PARTIAL` message of the Manifest gives the number of tests that timed out, or, after `TEST_RUN_CRASHED` or `CANCELLED`, the number of selected tests that did not run.
+
+**Write order.** Of the contract files, the stage writes only `results.json`: once, atomically, after the last test or the error (R28). The controller writes the Manifest last.
+
+#### Failures
+
+This section describes who raises each error and fault of [errors.md](errors.md) in the test running stage, and what each one writes. "Kept" means that `results.json` keeps the earlier results and gets the top-level `error`. When `--run-dir` does not exist, nothing is written.
+
+| Code | Raised by | Manifest | `results.json` | Exit code |
+| --- | --- | --- | --- | --- |
+| `INVALID_ARGUMENTS` | `Cli` → `TestRunningStage.Fail` | `FAILED`, if `--run-dir` names an existing directory | kept, if `--run-dir` names an existing directory | 1 |
+| `MISSING_TEST_SUITE` | `TestSuiteReader`, `TestRunningStage` | `FAILED` | kept | 1 |
+| `INVALID_TEST_SUITE` | `TestSuiteReader` | `FAILED` | kept | 1 |
+| `INVALID_TEST_LIST` | `TestSelection` | `FAILED` | kept | 1 |
+| `TEST_BUILD_FAILED` | `TestProjectBuilder`, or `TestRunningStage` when the build lacks a selected test | `FAILED` | kept; the `error` gives the build errors or the missing tests | 1 |
+| `TEST_RUN_CRASHED` | `TestHostRunner` → `TestRunningStage` | `PARTIAL` | the results so far, `error` for the crashed test if a test was running, and the top-level `error` | 1 |
+| `CANCELLED` | `Cli` (Ctrl+C) → `TargetProcessRunner` → `TestRunningStage` | `PARTIAL` | the results so far and the top-level `error` | 130 |
+| `SESSION_DIRECTORY_ERROR` | `SessionDirectory` | `FAILED`, if it can be written | kept, if it can be written | 1 |
+| `INTERNAL_ERROR` | `TestRunningStage`, or `Cli` outside the stage through `TestRunningStage.Fail` | `FAILED` | kept | 1 |
+| fault `TEST_TIMEOUT` | `TargetProcessRunner` → `TestHostRunner` | `PARTIAL` | the test as `timeout`, no top-level `error` | 0 |
+| a test failed or was skipped (no error code) | `XunitAdapter` | `COMPLETE` | the result | 0 |
+
+#### Limitations and open points
+
+- **Start-up cost:** every test starts its own test host, by estimate about half a second (to be measured in M2), so a Test suite of 1000 tests runs for minutes.
+- **Timeout:** it includes the start-up of the test host, so a test gets slightly less than the timeout.
+- **Static state:** in `run-tests`, every test starts with fresh static state; static state that was not captured has its initial value, not the value of the recorded run. In an IDE, the tests share one process, so their results can differ.
+- **Crash:** a crash stops the run (3.a). The User reruns the tests that have no fresh result with `--test`.
+- **Top-level `error`:** the contract describes it as "no test has a fresh result", but after `TEST_RUN_CRASHED` and `CANCELLED` it stands next to the fresh results of the tests that ran (3.a, \*.a), so a front end shows it on those tests too.
+- **Setup failures:** a test whose setup fails, e.g. because `ReplaySupport` cannot find a non-public field or method renamed since the analysis, is reported as `failed`, not as `error`.
+- **Traces:** a Trace is only the message and the stack trace. The test's console output and the values at the failure are not kept.
+- **Test host start-up:** running `DotReplay.TestHost.dll` with the test project's `deps.json` and `runtimeconfig.json` is to be verified in M2, in particular from which folder the assemblies of the deps file and the xUnit runner library resolve.
+- **SDK and NuGet:** the stage needs the .NET 8 SDK, and the build needs network access or a local package cache (see the test generation limitation "NuGet").
+- **Build time:** the build has no timeout; only the User's cancellation stops it.
+- **Concurrent commands:** two commands that write the same Session directory at the same time are not supported.

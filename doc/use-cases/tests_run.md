@@ -7,7 +7,7 @@
 
 ## Basic Flow
 
-1. System validates that the Test suite exists.
+1. System validates that the Test suite exists and is valid.
 2. System validates the List of selected tests.
 3. System runs the selected tests from the Test suite.
 4. System collects the test results and Traces.
@@ -16,9 +16,11 @@
 
 - 1.a. The Test suite does not exist; System terminates with the `MISSING_TEST_SUITE` error and an error message. `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results.
 - 1.b. The command-line options are invalid (an unknown option, a missing value or a value of the wrong form); System terminates with the `INVALID_ARGUMENTS` error and an error message. If `--run-dir` names an existing directory, `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results, and the Manifest records the stage as `FAILED`, as the contract's `run-tests` requires; otherwise nothing is written.
+- 1.c. The Test suite is invalid (`tests.json` is not valid); System terminates with the `INVALID_TEST_SUITE` error and an error message. `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results.
 - 2.a. The List of selected tests is invalid; System terminates with the `INVALID_TEST_LIST` error and an error message. `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results.
 - 3.a. The test running crashes; System terminates gracefully with the `TEST_RUN_CRASHED` error, an error message and exit code `1`, because not all selected tests were executed. The test results and Traces collected so far are kept, `results.json` gets a top-level `error`, and the Manifest records the output as `PARTIAL`.
 - 3.b. A test runs for too long; System terminates the test, marks its result with the `TEST_TIMEOUT` fault (status `timeout` in `results.json`) and continues with the other tests. The Manifest records the output as `PARTIAL`.
+- 3.c. The Test suite cannot be built (e.g. because the User changed a Target method's signature), or its build lacks a selected test; System runs no test and terminates with the `TEST_BUILD_FAILED` error and an error message that gives the build errors or the missing tests. `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results.
 - \*.a. The User stops the System (e.g. Ctrl+C) at any step; System stops the running tests and ends the stage with the `CANCELLED` error and an error message. The test results and Traces collected so far are kept, `results.json` gets a top-level `error`, and the Manifest records the output as `PARTIAL`.
 - \*.b. The Session directory cannot be written; System terminates with the `SESSION_DIRECTORY_ERROR` error and an error message. `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results.
 - \*.c. The System fails unexpectedly; System terminates with the `INTERNAL_ERROR` error and an error message. `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results.
