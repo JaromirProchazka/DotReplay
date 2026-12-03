@@ -5,7 +5,7 @@ namespace DotReplay.Mock;
 
 /// <summary>
 /// Calls one stage per command, writes its output and the Manifest, and reports failures
-/// (doc/architecture/architecture.md). A MOCK_UNSUPPORTED_INPUT failure is passed on and writes nothing.
+/// (doc/architecture.md). A MOCK_UNSUPPORTED_INPUT failure is passed on and writes nothing.
 /// </summary>
 static class Controller
 {
@@ -57,6 +57,7 @@ static class Controller
             var analysis = TestGenerationStage.ReadAnalysisOutput(run, trace);
             var result = TestGenerationStage.Generate(analysis, options.MaxArgumentCombinations);
 
+            session.ClearTestGeneration();
             session.WriteText(SessionDirectory.TestSourceFile, TestGenerationStage.TestSource(result, analysis.Signature));
             session.Write(SessionDirectory.TestsFile, TestGenerationStage.TestsJson(result));
             session.Write(SessionDirectory.ResultsFile, TestRunningStage.EmptyResults());
@@ -66,7 +67,6 @@ static class Controller
                     $"The maxArgumentCombinations limit was reached: {result.Tests.Count} of {result.Combinations} combinations were generated.",
                     now)
                 : Manifest.Complete(now));
-            session.RecordStage(Manifest.TestRunning, null);
             Console.WriteLine($"Test generation completed. {result.Tests.Count} tests: {session.PathOf(SessionDirectory.TestsFile)}");
             return true;
         }
@@ -74,7 +74,8 @@ static class Controller
         {
             if (session.Exists)
             {
-                if (run is JsonObject runSummary)
+                session.ClearTestGeneration();
+                if ((run ?? session.ReadOrNull(SessionDirectory.RunFile)) is JsonObject runSummary)
                 {
                     session.Write(SessionDirectory.RunFile, TestGenerationStage.WithFailure(runSummary, error));
                 }
@@ -105,15 +106,23 @@ static class Controller
         }
         catch (StageError error) when (error.Code != ErrorCodes.MockUnsupportedInput)
         {
-            if (session.Exists)
-            {
-                var previous = session.ReadOrNull(SessionDirectory.ResultsFile);
-                session.Write(SessionDirectory.ResultsFile, TestRunningStage.WithError(previous, error));
-                session.RecordStage(Manifest.TestRunning, Manifest.Failed(error, now));
-            }
-
+            RecordTestRunningFailure(session, error, now);
             Report(error);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// A failed test running, as the contract's run-tests requires: results.json, if the Session directory exists,
+    /// gets the error and keeps the earlier results.
+    /// </summary>
+    public static void RecordTestRunningFailure(SessionDirectory session, StageError error, DateTimeOffset now)
+    {
+        if (session.Exists)
+        {
+            var previous = session.ReadOrNull(SessionDirectory.ResultsFile);
+            session.Write(SessionDirectory.ResultsFile, TestRunningStage.WithError(previous, error));
+            session.RecordStage(Manifest.TestRunning, Manifest.Failed(error, now));
         }
     }
 

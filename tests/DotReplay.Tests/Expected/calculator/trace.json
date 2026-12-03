@@ -1,8 +1,17 @@
 {
   "schemaVersion": 1,
+  "threads": [
+    {
+      "threadId": 0,
+      "nativeId": "1",
+      "name": null
+    }
+  ],
   "calls": [
     {
       "callIndex": 0,
+      "target": 0,
+      "thread": 0,
       "entry": {
         "0": {
           "kind": "primitive",
@@ -33,6 +42,8 @@
     },
     {
       "callIndex": 1,
+      "target": 0,
+      "thread": 0,
       "entry": {
         "0": {
           "kind": "primitive",
@@ -63,6 +74,8 @@
     },
     {
       "callIndex": 2,
+      "target": 0,
+      "thread": 0,
       "entry": {
         "0": {
           "kind": "primitive",

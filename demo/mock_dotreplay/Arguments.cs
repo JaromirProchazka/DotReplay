@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -9,7 +10,7 @@ sealed record AnalysisOptions(
     string Source,
     string Method,
     string OutputDirectory,
-    IReadOnlyList<string> Parameters,
+    IReadOnlyList<(int Slot, string Type)> Parameters,
     IReadOnlyList<string> Fields,
     IReadOnlyList<string> ApplicationArguments,
     string Language,
@@ -54,6 +55,13 @@ static class ArgumentParser
         "--language", "--test-strategy", "--trace-mode", "--strategy", "--static-method", "--void-method",
     ];
 
+    /// <summary>Options of the real System's analysis (doc/architecture.md, Inputs) that the mock does not simulate.</summary>
+    static readonly HashSet<string> UnsimulatedAnalysisOptions =
+    [
+        "--strategy-assembly", "--strategy-option", "--timeout", "--max-depth", "--max-elements",
+        "--max-string-length", "--max-values", "--max-calls",
+    ];
+
     const string MaxArgumentCombinations = "--max-argument-combinations";
 
     public static AnalysisOptions ParseAnalysis(IReadOnlyList<string> args, bool fullRun)
@@ -64,12 +72,19 @@ static class ArgumentParser
             allowed.Add(MaxArgumentCombinations);
         }
 
-        var values = Parse(WithRunConfiguration(args), allowed);
+        var values = Parse(WithRunConfiguration(args), allowed, UnsimulatedAnalysisOptions);
         var assembly = Required(values, "--assembly");
-        var source = Required(values, "--source");
+        var source = Single(values, "--source")
+            ?? throw StageError.Unsupported("The mock needs the Calculator source: give --source.");
         var method = Required(values, "--method");
+        if (!method.Contains('.') || !method.Contains('(') || !method.TrimEnd().EndsWith(')'))
+        {
+            throw StageError.InvalidArguments(
+                $"Invalid method reference format: '{method}'. Expected format: Namespace.Class.Method(paramTypes)");
+        }
+
         var outputDirectory = Required(values, "--output-dir");
-        var parameters = List(values, "--parameters");
+        var parameters = List(values, "--parameters").Select(ParseParameter).ToList();
         var fields = List(values, "--fields");
         if (parameters.Count == 0 && fields.Count == 0)
         {
@@ -106,16 +121,41 @@ static class ArgumentParser
         return new RunTestsOptions(Required(values, "--run-dir"), List(values, "--test"));
     }
 
-    /// <summary>Values by long option name, in command-line order. Flags get the value "true".</summary>
-    static Dictionary<string, List<string>> Parse(IReadOnlyList<string> tokens, IReadOnlySet<string> allowed)
+    /// <summary>The last --run-dir value in <paramref name="tokens"/>, also when the other options are invalid.</summary>
+    public static string? FindRunDirectory(IReadOnlyList<string> tokens)
+    {
+        string? runDirectory = null;
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var (name, inlineValue) = SplitOption(tokens[i]);
+            if (name == "--run-dir")
+            {
+                runDirectory = inlineValue ?? (i + 1 < tokens.Count ? tokens[i + 1] : null);
+            }
+        }
+
+        return runDirectory;
+    }
+
+    /// <summary>
+    /// Values by long option name, in command-line order. Flags get the value "true". An option in
+    /// <paramref name="unsimulated"/> is valid for the real System, so it is unsupported rather than unknown.
+    /// </summary>
+    static Dictionary<string, List<string>> Parse(
+        IReadOnlyList<string> tokens, IReadOnlySet<string> allowed, IReadOnlySet<string>? unsimulated = null)
     {
         var values = new Dictionary<string, List<string>>();
         for (var i = 0; i < tokens.Count; i++)
         {
             var (name, inlineValue) = SplitOption(tokens[i]);
+            if (unsimulated?.Contains(name) == true)
+            {
+                throw StageError.Unsupported($"The mock does not simulate option {name}");
+            }
+
             if (!allowed.Contains(name))
             {
-                throw StageError.Unsupported($"Unknown option: {tokens[i]}");
+                throw StageError.InvalidArguments($"Unknown option: {tokens[i]}");
             }
 
             if (!values.TryGetValue(name, out var list))
@@ -131,7 +171,7 @@ static class ArgumentParser
             }
 
             var value = inlineValue
-                ?? (i + 1 < tokens.Count ? tokens[++i] : throw StageError.Unsupported($"Missing value for option: {name}"));
+                ?? (i + 1 < tokens.Count ? tokens[++i] : throw StageError.InvalidArguments($"Missing value for option: {name}"));
             if (ListSeparators.TryGetValue(name, out var separator))
             {
                 list.AddRange(value.Split(separator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
@@ -172,7 +212,7 @@ static class ArgumentParser
             }
 
             var path = inlineValue
-                ?? (i + 1 < args.Count ? args[++i] : throw StageError.Unsupported("Missing value for option: --config"));
+                ?? (i + 1 < args.Count ? args[++i] : throw StageError.InvalidArguments("Missing value for option: --config"));
             fromConfig.AddRange(RunConfiguration.ToOptions(path));
         }
 
@@ -180,7 +220,7 @@ static class ArgumentParser
     }
 
     static string Required(Dictionary<string, List<string>> values, string name) =>
-        Single(values, name) ?? throw StageError.Unsupported($"Missing required option: {name}");
+        Single(values, name) ?? throw StageError.InvalidArguments($"Missing required option: {name}");
 
     static string? Single(Dictionary<string, List<string>> values, string name) =>
         values.TryGetValue(name, out var list) && list.Count > 0 ? list[^1] : null;
@@ -196,8 +236,16 @@ static class ArgumentParser
         {
             null => null,
             var text when int.TryParse(text, out var count) && count > 0 => count,
-            var text => throw StageError.Unsupported($"{name} must be a positive integer, not '{text}'"),
+            var text => throw StageError.InvalidArguments($"{name} must be a positive integer, not '{text}'"),
         };
+
+    static (int Slot, string Type) ParseParameter(string text)
+    {
+        var parts = text.Split(':', 2);
+        return parts.Length == 2 && int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var slot) && parts[1].Length > 0
+            ? (slot, parts[1])
+            : throw StageError.InvalidArguments($"Invalid parameter format: '{text}'. Expected format: slot:type (e.g., 0:int)");
+    }
 }
 
 /// <summary>The JSON Run configuration file. Its keys are the long option names without the dashes.</summary>

@@ -54,6 +54,13 @@ static class Program
         }
         catch (StageError error)
         {
+            // The contract's run-tests writes even bad arguments to results.json, if --run-dir names a Session directory.
+            if (args.FirstOrDefault() == "run-tests" && error.Code == ErrorCodes.InvalidArguments
+                && ArgumentParser.FindRunDirectory(rest) is { } runDirectory)
+            {
+                Controller.RecordTestRunningFailure(new SessionDirectory(runDirectory), error, now);
+            }
+
             Controller.Report(error);
             Console.Error.WriteLine("Run 'dotreplay --help' for usage.");
             return 1;

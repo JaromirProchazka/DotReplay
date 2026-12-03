@@ -9,6 +9,8 @@ sealed class StageError(string code, string message) : Exception(message)
     public string Code { get; } = code;
 
     public static StageError Unsupported(string message) => new(ErrorCodes.MockUnsupportedInput, message);
+
+    public static StageError InvalidArguments(string message) => new(ErrorCodes.InvalidArguments, message);
 }
 
 static class ErrorCodes
@@ -16,6 +18,7 @@ static class ErrorCodes
     /// <summary>Mock only: the input is not the Calculator scenario. Nothing is written.</summary>
     public const string MockUnsupportedInput = "MOCK_UNSUPPORTED_INPUT";
 
+    public const string InvalidArguments = "INVALID_ARGUMENTS";
     public const string InvalidJson = "INVALID_JSON";
     public const string MissingRequiredFields = "MISSING_REQUIRED_FIELDS";
     public const string MissingTargetApplication = "MISSING_TARGET_APPLICATION";

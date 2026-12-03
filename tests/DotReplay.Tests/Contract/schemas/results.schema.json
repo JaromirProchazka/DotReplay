@@ -32,12 +32,12 @@
             "properties": {
                 "testId": { "type": "string", "minLength": 1 },
                 "status": {
-                    "description": "`failed`: an assertion failed or the code under test threw. `error`: the test couldn't run properly (e.g. its setup threw).",
-                    "enum": ["passed", "failed", "error", "skipped"]
+                    "description": "`failed`: an assertion failed or the code under test threw. `error`: the test couldn't run properly (e.g. its setup threw). `timeout`: the test was stopped because it ran longer than the backend's time limit, e.g. it hung in a deadlock or an endless loop. `skipped`: the test framework didn't run the test (e.g. it is disabled).",
+                    "enum": ["passed", "failed", "error", "timeout", "skipped"]
                 },
                 "durationMs": { "type": "number", "minimum": 0 },
                 "message": {
-                    "description": "Failure or error message, e.g. `java.lang.ArithmeticException: / by zero`.",
+                    "description": "Failure, error or timeout message, e.g. `java.lang.ArithmeticException: / by zero` or `Timed out after 10 s`.",
                     "type": "string"
                 },
                 "stackTrace": { "type": "string" }

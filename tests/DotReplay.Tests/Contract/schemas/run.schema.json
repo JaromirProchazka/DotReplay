@@ -4,7 +4,7 @@
     "title": "run.json",
     "description": "Summary of one run of the backend pipeline. Its presence marks a directory as a run directory.",
     "type": "object",
-    "required": ["schemaVersion", "language", "target", "captured", "status", "createdAt"],
+    "required": ["schemaVersion", "language", "targets", "status", "createdAt"],
     "properties": {
         "schemaVersion": { "const": 1 },
         "language": {
@@ -12,25 +12,14 @@
             "type": "string",
             "minLength": 1
         },
-        "target": {
-            "description": "The procedure whose calls were recorded.",
-            "type": "object",
-            "required": ["signature"],
-            "properties": {
-                "signature": {
-                    "description": "Full signature in the language's own notation, e.g. `com.example.Divider.divide(int,int)`.",
-                    "type": "string",
-                    "minLength": 1
-                }
-            }
-        },
-        "captured": {
-            "description": "The recorded arguments and fields, in display order. Snapshots in trace.json are keyed by `captureId`.",
+        "targets": {
+            "description": "The procedures whose calls were recorded, ordered by `targetId`, which runs 0, 1, 2, … without gaps. A run of one procedure has one entry. Calls in trace.json name their procedure by `targetId`.",
             "type": "array",
-            "items": { "$ref": "#/$defs/capturedIdentifier" }
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/target" }
         },
         "typeNames": {
-            "description": "Short display names for type names used anywhere in the run (values, `captured`, exception types), e.g. `System.Int32` → `int`, `com.example.Node` → `Node`. The UI shows the short name and the full name on hover; a type that isn't listed is shown as it is.",
+            "description": "Short display names for type names used anywhere in the run (values, `targets[].captured`, exception types), e.g. `System.Int32` → `int`, `com.example.Node` → `Node`. The UI shows the short name and the full name on hover; a type that isn't listed is shown as it is.",
             "type": "object",
             "additionalProperties": { "type": "string", "minLength": 1 }
         },
@@ -70,6 +59,23 @@
         }
     },
     "$defs": {
+        "target": {
+            "type": "object",
+            "required": ["targetId", "signature", "captured"],
+            "properties": {
+                "targetId": { "type": "integer", "minimum": 0 },
+                "signature": {
+                    "description": "Full signature in the language's own notation, e.g. `com.example.Divider.divide(int,int)`.",
+                    "type": "string",
+                    "minLength": 1
+                },
+                "captured": {
+                    "description": "The recorded arguments and fields of this procedure, in display order. The snapshots of its calls in trace.json are keyed by `captureId`, which is unique within this target only.",
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/capturedIdentifier" }
+                }
+            }
+        },
         "capturedIdentifier": {
             "type": "object",
             "required": ["captureId", "kind", "name", "type"],

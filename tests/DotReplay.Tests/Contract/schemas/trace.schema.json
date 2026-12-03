@@ -2,7 +2,7 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "urn:auto-debugger:contract:v1:trace",
     "title": "trace.json",
-    "description": "Every recorded call of the target procedure, in the order the calls started.",
+    "description": "Every recorded call of the target procedures, in the order the calls started.",
     "type": "object",
     "required": ["schemaVersion", "calls"],
     "properties": {
@@ -11,14 +11,49 @@
             "description": "Ordered by `callIndex`, which runs 0, 1, 2, … without gaps.",
             "type": "array",
             "items": { "$ref": "#/$defs/call" }
+        },
+        "threads": {
+            "description": "The threads that started calls, ordered by `threadId`, which runs 0, 1, 2, … without gaps. Omitted when the backend doesn't record threads; then no call has `thread`.",
+            "type": "array",
+            "items": { "$ref": "#/$defs/thread" }
         }
     },
     "$defs": {
+        "thread": {
+            "type": "object",
+            "required": ["threadId", "nativeId"],
+            "properties": {
+                "threadId": {
+                    "description": "Numbers the threads of this file; it has no meaning outside it.",
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "nativeId": {
+                    "description": "The thread's id as the language gives it, written as text, e.g. `\"14\"`. Shown to the user, so it can be matched with a debugger or a log.",
+                    "type": "string",
+                    "minLength": 1
+                },
+                "name": {
+                    "description": "The thread's name at its first recorded call, e.g. `main`; `null` or omitted when the thread has none.",
+                    "type": ["string", "null"]
+                }
+            }
+        },
         "call": {
             "type": "object",
-            "required": ["callIndex", "entry"],
+            "required": ["callIndex", "target", "entry"],
             "properties": {
                 "callIndex": { "type": "integer", "minimum": 0 },
+                "target": {
+                    "description": "The `targetId` in run.json of the procedure this call is to. The keys of `entry` and `exit` are `captureId`s of that target.",
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "thread": {
+                    "description": "The `threadId` of the thread that started the call; the ending thread isn't recorded. Every call has it when trace.json has `threads`, and no call has it otherwise.",
+                    "type": "integer",
+                    "minimum": 0
+                },
                 "entry": {
                     "$ref": "urn:auto-debugger:contract:v1:value#/$defs/snapshot",
                     "description": "State when the call started."

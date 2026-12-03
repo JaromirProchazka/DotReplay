@@ -1,21 +1,24 @@
 {
   "schemaVersion": 1,
   "language": "dotnet",
-  "target": {
-    "signature": "Com.Example.Calculator.Add(int,int)"
-  },
-  "captured": [
+  "targets": [
     {
-      "captureId": 0,
-      "kind": "argument",
-      "name": "a",
-      "type": "System.Int32"
-    },
-    {
-      "captureId": 1,
-      "kind": "argument",
-      "name": "b",
-      "type": "System.Int32"
+      "targetId": 0,
+      "signature": "Com.Example.Calculator.Add(int,int)",
+      "captured": [
+        {
+          "captureId": 0,
+          "kind": "argument",
+          "name": "a",
+          "type": "System.Int32"
+        },
+        {
+          "captureId": 1,
+          "kind": "argument",
+          "name": "b",
+          "type": "System.Int32"
+        }
+      ]
     }
   ],
   "typeNames": {

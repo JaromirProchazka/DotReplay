@@ -20,15 +20,13 @@ static class AnalysisStage
 {
     static readonly string[] OptionalStrategies = ["interleaving", "fuzzing", "sharpdetect"];
 
+    /// <summary>The threadId of the main thread, the only thread that calls Add.</summary>
+    const int MainThreadId = 0;
+
     /// <summary>Checks the options in the order of the use case and throws the first failure.</summary>
     public static void Validate(AnalysisOptions options, Func<string, bool> fileExists, Func<string, bool> directoryExists)
     {
         // Step 1: input that the mock does not simulate.
-        if (options.Fields.Count > 0)
-        {
-            throw StageError.Unsupported("The mock does not capture fields: the Calculator has none.");
-        }
-
         if (options.StaticMethod || options.VoidMethod)
         {
             throw StageError.Unsupported("Calculator.Add is neither static nor void.");
@@ -37,7 +35,6 @@ static class AnalysisStage
         RequireDefault("--language", options.Language, "dotnet");
         RequireDefault("--test-strategy", options.TestStrategy, "trace-based-basic");
         RequireDefault("--trace-mode", options.TraceMode, "naive");
-        var parameters = options.Parameters.Select(ParseParameter).ToList();
 
         // Step 2: the Target application.
         if (!fileExists(options.Assembly))
@@ -50,42 +47,34 @@ static class AnalysisStage
             throw StageError.Unsupported($"The mock only simulates {CalculatorTarget.AssemblyFileName}, not {options.Assembly}");
         }
 
-        if (!directoryExists(options.Source))
-        {
-            throw new StageError(ErrorCodes.MissingTargetApplication, $"Source code path not found: {options.Source}");
-        }
-
-        if (!fileExists(Path.Combine(options.Source, CalculatorTarget.SourceFileName)))
+        // The real System only passes the source folder on (doc/architecture.md, Inputs); the mock needs it to
+        // recognize the Calculator scenario.
+        if (!directoryExists(options.Source) || !fileExists(Path.Combine(options.Source, CalculatorTarget.SourceFileName)))
         {
             throw StageError.Unsupported($"The mock only simulates the Calculator source, which has no {CalculatorTarget.SourceFileName} in {options.Source}");
         }
 
-        // Step 3: the Target method and its captured arguments.
-        if (!options.Method.Contains('.') || !options.Method.Contains('(') || !options.Method.TrimEnd().EndsWith(')'))
-        {
-            throw StageError.Unsupported(
-                $"Invalid method reference format: '{options.Method}'. Expected format: Namespace.Class.Method(paramTypes)");
-        }
-
+        // Step 3: the Target method, its captured arguments and the fields. All missing ones are reported at once.
         if (CalculatorTarget.IsOtherMethod(options.Method))
         {
             throw StageError.Unsupported($"The mock only simulates Com.Example.Calculator.Add(int,int), not {options.Method}");
         }
 
-        if (!CalculatorTarget.IsAdd(options.Method))
-        {
-            throw new StageError(ErrorCodes.MissingTargetMethods,
-                $"Target methods not found in {CalculatorTarget.AssemblyFileName}: {options.Method}");
-        }
-
-        var missing = parameters.Where(p => !CalculatorTarget.HasParameter(p.Slot, p.Type)).ToList();
+        var missing = CalculatorTarget.IsAdd(options.Method)
+            ? options.Parameters
+                .Where(p => !CalculatorTarget.HasParameter(p.Slot, p.Type))
+                .Select(p => $"parameter {p.Slot}:{p.Type} of {options.Method}")
+                .ToList()
+            : [options.Method];
+        // The Calculator has no fields, so no Target method can read any field.
+        missing.AddRange(options.Fields.Select(field => $"field {field}"));
         if (missing.Count > 0)
         {
             throw new StageError(ErrorCodes.MissingTargetMethods,
-                $"{options.Method} has no parameters {string.Join(", ", missing.Select(p => $"{p.Slot}:{p.Type}"))}");
+                $"Target methods or fields not found in {CalculatorTarget.AssemblyFileName}: {string.Join(", ", missing)}");
         }
 
-        if (!parameters.Select(p => p.Slot).Order().SequenceEqual([0, 1]))
+        if (!options.Parameters.Select(p => p.Slot).Order().SequenceEqual([0, 1]))
         {
             throw StageError.Unsupported("The mock captures both arguments of Calculator.Add: use --parameters 0:int,1:int");
         }
@@ -93,7 +82,7 @@ static class AnalysisStage
         // Step 4: the Strategy.
         if (OptionalStrategies.Contains(options.Strategy))
         {
-            throw StageError.Unsupported($"The mock only simulates the record Strategy, not {options.Strategy}");
+            throw new StageError(ErrorCodes.InvalidStrategy, $"The analysis Strategy '{options.Strategy}' is not available.");
         }
 
         if (options.Strategy != "record")
@@ -106,15 +95,8 @@ static class AnalysisStage
     {
         ["schemaVersion"] = Json.SchemaVersion,
         ["language"] = options.Language.ToLowerInvariant(),
-        ["target"] = new JsonObject { ["signature"] = options.Method },
-        ["captured"] = new JsonArray(CalculatorTarget.ArgumentNames.Select((name, captureId) => (JsonNode)new JsonObject
-        {
-            ["captureId"] = captureId,
-            ["kind"] = "argument",
-            ["name"] = name,
-            ["type"] = CalculatorTarget.Int32Type,
-        }).ToArray()),
-        ["typeNames"] = new JsonObject { [CalculatorTarget.Int32Type] = "int" },
+        ["targets"] = Targets(options.Method, CapturedArguments()),
+        ["typeNames"] = TypeNames(),
         ["traceMode"] = options.TraceMode.ToLowerInvariant(),
         ["recorded"] = new JsonObject { ["exit"] = true, ["outcome"] = true },
         ["counts"] = new JsonObject { ["calls"] = CalculatorTarget.RecordedCalls.Count },
@@ -122,32 +104,70 @@ static class AnalysisStage
         ["createdAt"] = Json.Timestamp(createdAt),
     };
 
-    /// <summary>run.json of a failed analysis: nothing was captured.</summary>
-    public static JsonObject FailedRunJson(AnalysisOptions options, DateTimeOffset createdAt, StageError error) => new()
+    /// <summary>
+    /// run.json of a failed analysis (doc/architecture.md, RunSummaryBuilder). Every mock failure happens before a
+    /// Strategy is loaded, so traceMode is left out. Add is resolved, and its arguments listed, only when validation
+    /// got past step 3 and failed at the Strategy.
+    /// </summary>
+    public static JsonObject FailedRunJson(AnalysisOptions options, DateTimeOffset createdAt, StageError error)
     {
-        ["schemaVersion"] = Json.SchemaVersion,
-        ["language"] = options.Language.ToLowerInvariant(),
-        ["target"] = new JsonObject { ["signature"] = options.Method },
-        ["captured"] = new JsonArray(),
-        ["traceMode"] = options.TraceMode.ToLowerInvariant(),
-        ["status"] = "failed",
-        ["error"] = Json.ErrorText(error),
-        ["createdAt"] = Json.Timestamp(createdAt),
-    };
+        var methodResolved = error.Code == ErrorCodes.InvalidStrategy;
+        var run = new JsonObject
+        {
+            ["schemaVersion"] = Json.SchemaVersion,
+            ["language"] = options.Language.ToLowerInvariant(),
+            ["targets"] = Targets(options.Method, methodResolved ? CapturedArguments() : []),
+        };
+        if (methodResolved)
+        {
+            run["typeNames"] = TypeNames();
+        }
+
+        run["status"] = "failed";
+        run["error"] = Json.ErrorText(error);
+        run["createdAt"] = Json.Timestamp(createdAt);
+        return run;
+    }
 
     /// <summary>The analysis output file: every recorded call, with entry and exit snapshots.</summary>
     public static JsonObject TraceJson() => new()
     {
         ["schemaVersion"] = Json.SchemaVersion,
+        ["threads"] = new JsonArray(new JsonObject
+        {
+            ["threadId"] = MainThreadId,
+            ["nativeId"] = CalculatorTarget.MainThreadNativeId,
+            ["name"] = null,
+        }),
         ["calls"] = new JsonArray(CalculatorTarget.RecordedCalls.Select((values, callIndex) => (JsonNode)new JsonObject
         {
             ["callIndex"] = callIndex,
+            ["target"] = CalculatorTarget.AddTargetId,
+            ["thread"] = MainThreadId,
             ["entry"] = Snapshot(values),
             // Add does not change its arguments, so the exit snapshot equals the entry snapshot.
             ["exit"] = Snapshot(values),
             ["outcome"] = new JsonObject { ["kind"] = "returned" },
         }).ToArray()),
     };
+
+    /// <summary>run.json targets: the one Target method the mock takes.</summary>
+    static JsonArray Targets(string signature, JsonArray captured) => new(new JsonObject
+    {
+        ["targetId"] = CalculatorTarget.AddTargetId,
+        ["signature"] = signature,
+        ["captured"] = captured,
+    });
+
+    static JsonArray CapturedArguments() => new(CalculatorTarget.ArgumentNames.Select((name, captureId) => (JsonNode)new JsonObject
+    {
+        ["captureId"] = captureId,
+        ["kind"] = "argument",
+        ["name"] = name,
+        ["type"] = CalculatorTarget.Int32Type,
+    }).ToArray());
+
+    static JsonObject TypeNames() => new() { [CalculatorTarget.Int32Type] = "int" };
 
     static JsonObject Snapshot(IReadOnlyList<int> values) => new(values.Select((value, captureId) =>
         KeyValuePair.Create(captureId.ToString(CultureInfo.InvariantCulture), (JsonNode?)new JsonObject
@@ -164,14 +184,6 @@ static class AnalysisStage
             throw StageError.Unsupported($"The mock only supports {option} {supported}, not {value}");
         }
     }
-
-    static (int Slot, string Type) ParseParameter(string text)
-    {
-        var parts = text.Split(':', 2);
-        return parts.Length == 2 && int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var slot) && parts[1].Length > 0
-            ? (slot, parts[1])
-            : throw StageError.Unsupported($"Invalid parameter format: '{text}'. Expected format: slot:type (e.g., 0:int)");
-    }
 }
 
 /// <summary>Test generation use case (doc/use-cases/test_generation.md), with Exhaustive combinatorial testing (R31).</summary>
@@ -180,24 +192,28 @@ static class TestGenerationStage
     public static AnalysisOutput ReadAnalysisOutput(JsonNode? runNode, JsonNode? traceNode)
     {
         if (Json.Int(Json.Get(runNode, "schemaVersion")) != Json.SchemaVersion
-            || Json.Str(Json.Get(Json.Get(runNode, "target"), "signature")) is not { } signature)
+            || Json.Get(runNode, "targets") is not JsonArray { Count: > 0 } targets)
         {
             throw Invalid("run.json is not a version 1 run summary.");
         }
 
-        if (!CalculatorTarget.IsAdd(signature))
+        var signatures = targets
+            .Select(target => Json.Str(Json.Get(target, "signature")) ?? throw Invalid("run.json has a target without a signature."))
+            .ToList();
+        if (signatures.Count != 1 || !CalculatorTarget.IsAdd(signatures[0]))
         {
-            throw StageError.Unsupported($"The mock only generates tests for Calculator.Add, not for {signature}");
+            throw StageError.Unsupported($"The mock only generates tests for Calculator.Add alone, not for {string.Join(", ", signatures)}");
         }
 
+        var signature = signatures[0];
         if (Json.Str(Json.Get(runNode, "status")) != "ok")
         {
             throw Invalid($"The analysis did not succeed: {Json.Str(Json.Get(runNode, "error")) ?? "run.json status is not ok"}");
         }
 
-        if (Json.Get(runNode, "captured") is not JsonArray captured)
+        if (Json.Get(targets[0], "captured") is not JsonArray captured)
         {
-            throw Invalid("run.json has no captured list.");
+            throw Invalid("run.json has no captured list for its target.");
         }
 
         var captureIds = captured
@@ -306,6 +322,8 @@ static class TestGenerationStage
     public static JsonObject WithFailure(JsonObject run, StageError error)
     {
         var updated = (JsonObject)run.DeepClone();
+        // The earlier Test suite was removed (R33), so its count must go too (contract rule 7).
+        (updated["counts"] as JsonObject)?.Remove("tests");
         updated["status"] = "failed";
         updated["error"] = Json.ErrorText(error);
         return updated;
@@ -316,6 +334,11 @@ static class TestGenerationStage
         if (Json.Int(Json.Get(call, "callIndex")) != index || Json.Get(call, "entry") is not JsonObject entry)
         {
             throw Invalid($"trace.json call {index} has no callIndex {index} or no entry snapshot.");
+        }
+
+        if (Json.Int(Json.Get(call, "target")) != CalculatorTarget.AddTargetId)
+        {
+            throw Invalid($"trace.json call {index} is not a call of target {CalculatorTarget.AddTargetId}.");
         }
 
         return captureIds.Select(captureId =>
@@ -414,7 +437,7 @@ static class TestRunningStage
             .ToDictionary(group => group.Key, group => (JsonNode)group.Last());
 }
 
-/// <summary>manifest.json: the status of each stage's output (doc/dictionary.md, Manifest).</summary>
+/// <summary>manifest.json: the status of each stage's output (doc/documentation.md, List of Terms: Manifest).</summary>
 static class Manifest
 {
     public const string Analysis = "analysis";

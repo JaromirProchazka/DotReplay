@@ -35,4 +35,4 @@
 ## Postconditions
 
 1. A Session directory, which follow the Back-end API, and a Manifest with the status of each stage that ran and the next-step hint. No output of an earlier run remains in it (R33).
-2. The System ends with exit code `0` if no stage ended as `FAILED` or was cancelled, with `130` if a stage was cancelled (`CANCELLED`), and with `1` if a stage ended as `FAILED` or the configuration was invalid (configuration errors write no Manifest).
+2. The System ends with exit code `0` if no stage ended as `FAILED`, was cancelled or crashed in test running, with `130` if a stage was cancelled (`CANCELLED`), and with `1` if a stage ended as `FAILED`, the test running crashed (`TEST_RUN_CRASHED`) or the configuration was invalid (configuration errors write no Manifest).

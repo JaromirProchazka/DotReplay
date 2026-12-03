@@ -1,6 +1,6 @@
 # Mock `dotreplay` CLI
 
-A stand-in for the `dotreplay` CLI. It lets a front end (e.g. the Auto Debugger VS Code extension) and the [backend contract v1](https://github.com/norilanda/debug-infra-gentests/tree/develop/vs-code-extension/contract) be tried out before the real System exists.
+A stand-in for the `dotreplay` CLI. It lets a front end (e.g. the Auto Debugger VS Code extension) and the [backend contract v1](https://github.com/norilanda/debug-infra-gentests/tree/e2d15b2/vs-code-extension/contract) (upstream commit `e2d15b2`) be tried out before the real System exists.
 
 It simulates exactly one scenario: the Calculator in [`demo/mock_target_app/args`](../mock_target_app/args), whose `Main` calls `Calculator.Add(1, 2)`, `Add(3, 4)` and `Add(5, 6)`.
 - **Calculator inputs:** the mock writes the output the real System would produce for that run, following [doc/](../../doc/README.md) and the contract.
@@ -63,14 +63,15 @@ The mock simulates only these values:
 | `--strategy` | `record` |
 | `--language`, `--test-strategy`, `--trace-mode` | Only the defaults: `dotnet`, `trace-based-basic`, `naive` |
 | `--args` | Anything; it is ignored, because the Calculator ignores its arguments |
-| `--fields`, `--static-method`, `--void-method` | Not accepted |
+| `--fields` | Any value fails with `MISSING_TARGET_METHODS`: the Calculator has no fields |
+| `--static-method`, `--void-method` | Not accepted |
 
-The docs let the User give a list of Target methods. The contract and the Java CLI allow one target per run, so the mock takes a single `--method`.
+The docs and the contract allow several Target methods per run. The Calculator scenario has only one method the mock simulates, `Calculator.Add`, so the mock takes a single `--method`, as the Java CLI does, and writes it as the only target (`targetId` 0).
 
 ## Output for the Calculator
 
-- **`run.json`:** `language` `dotnet`, the `--method` text as `target.signature`, the captured arguments `a` and `b` (`System.Int32`, shown as `int`), 3 calls and 9 tests.
-- **`trace.json`:** the 3 calls. Their entry and exit snapshots hold `a` and `b`, and every call `returned`.
+- **`run.json`:** `language` `dotnet`, one target with `targetId` 0, the `--method` text as its `signature` and the captured arguments `a` and `b` (`System.Int32`, shown as `int`), 3 calls and 9 tests.
+- **`trace.json`:** one thread, the main thread (`nativeId` `"1"`, `name` `null`), and the 3 calls, each with `target` 0 and `thread` 0. Their entry and exit snapshots hold `a` and `b`, and every call `returned`.
 - **`tests.json`:** Exhaustive combinatorial testing (R31) of `a` ∈ {1, 3, 5} and `b` ∈ {2, 4, 6} gives 9 tests, `Com.Example.CalculatorTest#TestAdd_Scenario1` to `9`.
   - Scenarios 1, 5 and 9 reproduce calls 0, 1 and 2.
   - The other 6 are synthetic (`callIndices: []`).
@@ -84,15 +85,16 @@ Every error prints `Error: <CODE>: <message>` to stderr and exits with code 1. S
 
 | Code | When | Files written |
 | --- | --- | --- |
-| `MOCK_UNSUPPORTED_INPUT` | Mock only. The input is not the Calculator scenario: an unknown or missing option, another assembly, `CalcApp.Main`, `--fields`, a Strategy of `interleaving`, `fuzzing` or `sharpdetect`, or a run dir of another target. | None |
-| `INVALID_JSON`, `MISSING_REQUIRED_FIELDS` | The `--config` file is not JSON, or lacks `assembly` or `method`. | None: the Session directory is not known yet |
-| `MISSING_TARGET_APPLICATION` | The assembly or the source path does not exist. | `run.json` (`status: failed`), `manifest.json` |
-| `MISSING_TARGET_METHODS` | A method or parameter that `calc-app.dll` does not have, e.g. `Calculator.Sub(int,int)` or `-p 2:int`. | `run.json` (`status: failed`), `manifest.json` |
-| `INVALID_STRATEGY` | An unknown Strategy. | `run.json` (`status: failed`), `manifest.json` |
-| `MISSING_ANALYSIS_OUTPUT`, `INVALID_ANALYSIS_OUTPUT` | `generate-tests` without a valid `trace.json` and `run.json`. | `run.json` (`status: failed`) if it is readable, `manifest.json` |
+| `MOCK_UNSUPPORTED_INPUT` | Mock only. The input is valid, but not the Calculator scenario: an option of the real System the mock does not simulate (e.g. `--timeout`), a missing `--source` or one without `Calculator.cs`, no `--parameters`, another assembly, `CalcApp.Main`, or a run dir of another target. | None |
+| `INVALID_ARGUMENTS` | Any command: an unknown option, a missing value or required option (`--assembly`, `--method`, `--output-dir`, `--run-dir`), or a value of the wrong form (`--method`, `--parameters`, `--max-argument-combinations`). | None; for `run-tests` whose `--run-dir` is an existing directory, `results.json` (`error`) and `manifest.json`, as the contract's `run-tests` requires |
+| `INVALID_JSON`, `MISSING_REQUIRED_FIELDS` | The `--config` file is not JSON, or lacks `assembly` or `method`. | None |
+| `MISSING_TARGET_APPLICATION` | The assembly does not exist. | `run.json` (`status: failed`), `manifest.json` |
+| `MISSING_TARGET_METHODS` | A method, parameter or field that `calc-app.dll` does not have, e.g. `Calculator.Sub(int,int)`, `-p 2:int` or any `--fields` (the Calculator has none). The message lists all of them. | `run.json` (`status: failed`), `manifest.json` |
+| `INVALID_STRATEGY` | An unknown Strategy, or `interleaving`, `fuzzing` or `sharpdetect`, which are not available. `run.json` then lists the captured arguments of `Add`, which was resolved. | `run.json` (`status: failed`), `manifest.json` |
+| `MISSING_ANALYSIS_OUTPUT`, `INVALID_ANALYSIS_OUTPUT` | `generate-tests` without a valid `trace.json` and `run.json`. It first removes the Test suite and test results of an earlier run (R33). | `run.json` (`status: failed`, without `counts.tests`) if it is readable, `manifest.json` |
 | `MISSING_TEST_SUITE`, `INVALID_TEST_LIST` | `run-tests` without `tests.json`, or with an unknown `--test`. | `results.json` (`error`), `manifest.json` |
 
-When the run dir does not exist, a failing `generate-tests` or `run-tests` writes nothing.
+Errors that write no files (`MOCK_UNSUPPORTED_INPUT`, `INVALID_ARGUMENTS` apart from `run-tests`, `INVALID_JSON`, `MISSING_REQUIRED_FIELDS`) also leave an existing Session directory unchanged. A failed analysis writes `run.json` without `traceMode`, because no Strategy was loaded. When the run dir does not exist, a failing `generate-tests` or `run-tests` writes nothing.
 
 Not simulated, because the Calculator cannot trigger them: `TIMEOUT`, `TARGET_CRASHED`, `TEST_COMPILE_ERROR`, `TEST_TIMEOUT`, `TEST_RUN_CRASHED`, and the value markers `UNSUPPORTED` and `TRUNCATED`.
 

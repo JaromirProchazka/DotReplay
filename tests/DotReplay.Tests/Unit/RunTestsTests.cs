@@ -43,6 +43,30 @@ public sealed class RunTestsTests : IDisposable
     }
 
     [Fact]
+    public void NoRunDirectory_FailsWithInvalidArguments()
+    {
+        var result = DotReplayCli.Run("run-tests");
+
+        Outcome.AssertFailedWith(result, "INVALID_ARGUMENTS");
+    }
+
+    [Fact]
+    public void UnknownOptionWithRunDirectory_WritesInvalidArgumentsToResults()
+    {
+        session.CopyExpected(Expected.Calculator, SessionDirectory.RunFile, SessionDirectory.TraceFile, SessionDirectory.TestsFile);
+        var runBefore = File.ReadAllText(Path.Combine(session.Path, SessionDirectory.RunFile));
+
+        var result = DotReplayCli.Run("run-tests", "--run-dir", session.Path, "--no-such-option", "x");
+
+        // The contract's run-tests: bad arguments end with a non-zero exit code, and results.json gets an error if it can be written.
+        Outcome.AssertFailedWith(result, "INVALID_ARGUMENTS");
+        Outcome.AssertResultsError(session, "INVALID_ARGUMENTS");
+        Outcome.AssertManifest(session, Outcome.TestRunning, "FAILED", "INVALID_ARGUMENTS");
+        Assert.Equal(runBefore, File.ReadAllText(Path.Combine(session.Path, SessionDirectory.RunFile)));
+        Contract.AssertValid(session);
+    }
+
+    [Fact]
     public void UnknownSelectedTest_FailsWithInvalidTestList()
     {
         session.CopyExpected(Expected.Calculator, SessionDirectory.RunFile, SessionDirectory.TraceFile, SessionDirectory.TestsFile);

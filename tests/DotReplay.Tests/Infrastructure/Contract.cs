@@ -44,20 +44,47 @@ public static class Contract
                 .DefaultIfEmpty($"{file} does not match its schema");
     }
 
-    /// <summary>The contract's rules 1 to 7. Rule 8 is checked by the tests of failed runs.</summary>
+    /// <summary>The contract's rules 1 to 7 and 9. Rule 8 is checked by the tests of failed runs.</summary>
     static IEnumerable<string> CrossFileProblems(SessionDirectory session)
     {
         var run = session.Read(SessionDirectory.RunFile);
-        var captureIds = (run["captured"] as JsonArray ?? [])
-            .Select(c => c!["captureId"]!.ToString())
-            .ToHashSet();
+        var targets = run["targets"] as JsonArray ?? [];
+        // The captureIds of each target, by targetId; a captureId is unique within its target only.
+        var captureIds = new List<HashSet<string>>();
+        for (var i = 0; i < targets.Count; i++)
+        {
+            if (targets[i]!["targetId"]!.GetValue<int>() != i)
+            {
+                yield return $"Rule 1: targets[{i}].targetId is {targets[i]!["targetId"]}";
+            }
+
+            var ids = targets[i]!["captured"]!.AsArray().Select(c => c!["captureId"]!.ToString()).ToList();
+            if (ids.Distinct().Count() != ids.Count)
+            {
+                yield return $"Rule 2: target {i} has captureIds that are not unique: [{string.Join(", ", ids)}]";
+            }
+
+            captureIds.Add(ids.ToHashSet());
+        }
+
         var recorded = run["recorded"] as JsonObject;
         var recordsExit = recorded?["exit"]?.GetValue<bool>() ?? true;
         var recordsOutcome = recorded?["outcome"]?.GetValue<bool>() ?? true;
 
-        var calls = session.Has(SessionDirectory.TraceFile)
-            ? session.Read(SessionDirectory.TraceFile)["calls"]!.AsArray()
-            : null;
+        var trace = session.Has(SessionDirectory.TraceFile) ? session.Read(SessionDirectory.TraceFile) : null;
+        var calls = trace?["calls"]!.AsArray();
+        var threads = trace?["threads"] as JsonArray;
+        if (threads is not null)
+        {
+            for (var i = 0; i < threads.Count; i++)
+            {
+                if (threads[i]!["threadId"]!.GetValue<int>() != i)
+                {
+                    yield return $"Rule 1: threads[{i}].threadId is {threads[i]!["threadId"]}";
+                }
+            }
+        }
+
         if (calls is not null)
         {
             for (var i = 0; i < calls.Count; i++)
@@ -68,13 +95,31 @@ public static class Contract
                     yield return $"Rule 1: calls[{i}].callIndex is {call["callIndex"]}";
                 }
 
-                foreach (var snapshot in new[] { call["entry"], call["exit"] }.OfType<JsonObject>())
+                var target = call["target"]!.GetValue<int>();
+                if (target >= captureIds.Count)
                 {
-                    var keys = snapshot.Select(p => p.Key).ToHashSet();
-                    if (!keys.SetEquals(captureIds))
+                    yield return $"Rule 2: call {i} has target {target}, which is not in run.json targets";
+                }
+                else
+                {
+                    foreach (var snapshot in new[] { call["entry"], call["exit"] }.OfType<JsonObject>())
                     {
-                        yield return $"Rule 2: call {i} has snapshot keys [{string.Join(", ", keys)}], captured are [{string.Join(", ", captureIds)}]";
+                        var keys = snapshot.Select(p => p.Key).ToHashSet();
+                        if (!keys.SetEquals(captureIds[target]))
+                        {
+                            yield return $"Rule 2: call {i} has snapshot keys [{string.Join(", ", keys)}], target {target} captures [{string.Join(", ", captureIds[target])}]";
+                        }
                     }
+                }
+
+                if (threads is null && call.ContainsKey("thread"))
+                {
+                    yield return $"Rule 9: call {i} has thread although trace.json has no threads";
+                }
+
+                if (threads is not null && (call["thread"]?.GetValue<int>() is not { } thread || thread >= threads.Count))
+                {
+                    yield return $"Rule 9: call {i} has thread {call["thread"]?.ToJsonString() ?? "none"}, which is not in threads";
                 }
 
                 if (!recordsExit && call.ContainsKey("exit"))

@@ -12,6 +12,15 @@ static class CalculatorTarget
     public const string TestClass = "Com.Example.CalculatorTest";
     public const string TestMethodPrefix = "TestAdd_Scenario";
 
+    /// <summary>The targetId of Add in run.json: the mock takes one Target method, so it is the first.</summary>
+    public const int AddTargetId = 0;
+
+    /// <summary>
+    /// CalcApp.Main calls Add on the main thread, whose managed thread id is 1. The main thread has no name,
+    /// so its thread in trace.json has name null.
+    /// </summary>
+    public const string MainThreadNativeId = "1";
+
     static readonly string[] AddSignatures =
         ["Com.Example.Calculator.Add(int,int)", "Com.Example.Calculator.Add(System.Int32,System.Int32)"];
 

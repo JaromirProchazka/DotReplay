@@ -60,6 +60,17 @@ public sealed class AnalyzeTests : IDisposable
         var arguments = DotReplayCli.CalculatorArguments(method: "Com.Example.Calculator.Sub(int,int)");
 
         AssertAnalysisFailed(DotReplayCli.Run(["analyze", .. arguments, "--output-dir", session.Path]), "MISSING_TARGET_METHODS");
+        Assert.Empty(CapturedOfTheTarget());
+    }
+
+    [Fact]
+    public void FieldNotInTargetApplication_FailsWithMissingTargetMethods()
+    {
+        var result = DotReplayCli.Run(
+            ["analyze", .. DotReplayCli.CalculatorArguments(), "--fields", "Com.Example.Calculator.total", "--output-dir", session.Path]);
+
+        AssertAnalysisFailed(result, "MISSING_TARGET_METHODS");
+        Assert.Contains("Com.Example.Calculator.total", result.StandardError);
     }
 
     [Fact]
@@ -68,6 +79,28 @@ public sealed class AnalyzeTests : IDisposable
         var result = DotReplayCli.Run(["analyze", .. DotReplayCli.CalculatorArguments(), "--strategy", "no-such-strategy", "--output-dir", session.Path]);
 
         AssertAnalysisFailed(result, "INVALID_STRATEGY");
+        // The Target method was resolved before the Strategy failed, so run.json lists its captured arguments.
+        Assert.Equal(["a", "b"], CapturedOfTheTarget().Select(c => c!["name"]!.GetValue<string>()));
+    }
+
+    [Theory]
+    [InlineData("interleaving")]
+    [InlineData("fuzzing")]
+    [InlineData("sharpdetect")]
+    public void StrategyNotAvailable_FailsWithInvalidStrategy(string strategy)
+    {
+        var result = DotReplayCli.Run(["analyze", .. DotReplayCli.CalculatorArguments(), "--strategy", strategy, "--output-dir", session.Path]);
+
+        AssertAnalysisFailed(result, "INVALID_STRATEGY");
+    }
+
+    [Fact]
+    public void UnknownOption_FailsWithInvalidArgumentsAndWritesNothing()
+    {
+        var result = DotReplayCli.Run(["analyze", .. DotReplayCli.CalculatorArguments(), "--no-such-option", "x", "--output-dir", session.Path]);
+
+        Outcome.AssertFailedWith(result, "INVALID_ARGUMENTS");
+        Assert.Empty(Directory.EnumerateFileSystemEntries(session.Path));
     }
 
     [Fact]
@@ -96,8 +129,12 @@ public sealed class AnalyzeTests : IDisposable
         Outcome.AssertRunFailed(session, errorCode);
         Outcome.AssertManifest(session, Outcome.Analysis, "FAILED", errorCode);
         Assert.False(session.Has(SessionDirectory.TraceFile));
+        // No Strategy was loaded, so run.json has no traceMode (doc/architecture.md, RunSummaryBuilder).
+        Assert.False(session.Read(SessionDirectory.RunFile).ContainsKey("traceMode"));
         Contract.AssertValid(session);
     }
+
+    JsonArray CapturedOfTheTarget() => session.Read(SessionDirectory.RunFile)["targets"]![0]!["captured"]!.AsArray();
 
     /// <summary>The expected run.json before test generation adds the number of tests.</summary>
     static JsonObject ExpectedRunBeforeTestGeneration()

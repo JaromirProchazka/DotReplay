@@ -67,6 +67,24 @@ sealed class SessionDirectory(string path)
         }
     }
 
+    /// <summary>
+    /// Deletes the Test suite and test results of an earlier run, and their Manifest entries, before test generation
+    /// writes anything (R33).
+    /// </summary>
+    public void ClearTestGeneration()
+    {
+        foreach (var name in new[] { TestsFile, ResultsFile, TestSourceFile }.Where(Has))
+        {
+            File.Delete(PathOf(name));
+        }
+
+        if (Has(ManifestFile))
+        {
+            RecordStage(Manifest.TestGeneration, null);
+            RecordStage(Manifest.TestRunning, null);
+        }
+    }
+
     /// <summary>Sets the Manifest entry of <paramref name="stage"/>, or removes it when <paramref name="entry"/> is null.</summary>
     public void RecordStage(string stage, JsonObject? entry) =>
         Write(ManifestFile, Manifest.With(ReadOrNull(ManifestFile), stage, entry));

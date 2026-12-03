@@ -14,15 +14,18 @@
 
 ## Alternative Flows
 
-- 1.a. The Test suite does not exist; System terminates with the `MISSING_TEST_SUITE` error and an error message.
-- 2.a. The List of selected tests is invalid; System terminates with the `INVALID_TEST_LIST` error and an error message.
-- 3.a. The test running crashes; System terminates gracefully with the `TEST_RUN_CRASHED` error and an error message. The test results and Traces collected so far are kept, and the Manifest records the output as `PARTIAL`.
+- 1.a. The Test suite does not exist; System terminates with the `MISSING_TEST_SUITE` error and an error message. `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results.
+- 1.b. The command-line options are invalid (an unknown option, a missing value or a value of the wrong form); System terminates with the `INVALID_ARGUMENTS` error and an error message. If `--run-dir` names an existing directory, `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results, and the Manifest records the stage as `FAILED`, as the contract's `run-tests` requires; otherwise nothing is written.
+- 2.a. The List of selected tests is invalid; System terminates with the `INVALID_TEST_LIST` error and an error message. `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results.
+- 3.a. The test running crashes; System terminates gracefully with the `TEST_RUN_CRASHED` error, an error message and exit code `1`, because not all selected tests were executed. The test results and Traces collected so far are kept, `results.json` gets a top-level `error`, and the Manifest records the output as `PARTIAL`.
 - 3.b. A test runs for too long; System terminates the test, marks its result with the `TEST_TIMEOUT` fault (status `timeout` in `results.json`) and continues with the other tests. The Manifest records the output as `PARTIAL`.
 - \*.a. The User stops the System (e.g. Ctrl+C) at any step; System stops the running tests and ends the stage with the `CANCELLED` error and an error message. The test results and Traces collected so far are kept, `results.json` gets a top-level `error`, and the Manifest records the output as `PARTIAL`.
-- \*.b. The Session directory cannot be written; System terminates with the `SESSION_DIRECTORY_ERROR` error and an error message.
-- \*.c. The System fails unexpectedly; System terminates with the `INTERNAL_ERROR` error and an error message.
+- \*.b. The Session directory cannot be written; System terminates with the `SESSION_DIRECTORY_ERROR` error and an error message. `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results.
+- \*.c. The System fails unexpectedly; System terminates with the `INTERNAL_ERROR` error and an error message. `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results.
 
 ## Postconditions
 
 1. Serialized test results and Traces.
 2. The results of the tests that ran replace their earlier results; the results of the other tests are kept (R33).
+3. A test running that ends without an error removes the top-level `error` of `results.json`. `run.json` is never changed.
+4. The System ends with exit code `0` exactly when the selected tests were executed, whatever their results, also with `TEST_TIMEOUT` faults, and with a non-zero exit code after any error, as the contract's `run-tests` requires.
