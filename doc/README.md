@@ -19,6 +19,7 @@ Read these in order the first time:
 | [Requirements](documentation.md#requirements) | Implementing or changing a feature. Requirements have IDs (`R1`, `R2`, …); reference them in plans, commits and tests. |
 | [use-cases/](use-cases/) | Implementing the behavior of a stage or the full run. There is one use case per stage, [analysis](use-cases/analysis.md), [test generation](use-cases/test_generation.md) and [test running](use-cases/tests_run.md), and one for the full run, [pipeline run](use-cases/pipeline_run.md). |
 | [errors.md](errors.md) | Reporting a failure. It lists every error, fault and value marker by stage, and how each affects the Manifest status. |
+| [.limits.md](.limits.md) | Looking for the known limitations of the specification and the known inconsistencies of the docs and the demo. |
 | [Evaluation](documentation.md#evaluation) | Planning benchmarks and the case study (R14, R15). |
 | [Risks](documentation.md#risks) | Judging performance and technology limits. |
 | [schedule/schedule.md](schedule/schedule.md) | Checking which milestone a feature belongs to. |
