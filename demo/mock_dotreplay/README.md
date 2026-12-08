@@ -46,7 +46,7 @@ The options of the full run and `analyze` follow the Java Auto-debugger CLI. `do
 | `--assembly` replaces `-j/--jar` | .NET has no jars. |
 | No `--disl-home`, `--classpath`, `--api-key` | Only the Java backend needs them. |
 | New `--strategy` (default `record`) | The analysis Strategy from our docs (R24, R25). |
-| New `--config <file>` | The JSON Run configuration (analysis flow 1.a). Its keys are the long option names, and options on the command line override it. |
+| New `--config <file>` | The JSON Run configuration (analysis flow 1.a). Its keys are the long option names, except `methods`, an array that maps to `--method`. Options on the command line override it. |
 | `-l/--language` defaults to `dotnet` | |
 | `--max-argument-combinations` only for the full run and `generate-tests` | It belongs to test generation. |
 
@@ -87,7 +87,7 @@ Every error prints `Error: <CODE>: <message>` to stderr and exits with code 1. S
 | --- | --- | --- |
 | `MOCK_UNSUPPORTED_INPUT` | Mock only. The input is valid, but not the Calculator scenario: an option of the real System the mock does not simulate (e.g. `--timeout`), a missing `--source` or one without `Calculator.cs`, no `--parameters`, another assembly, `CalcApp.Main`, or a run dir of another target. | None |
 | `INVALID_ARGUMENTS` | Any command: an unknown option, a missing value or required option (`--assembly`, `--method`, `--output-dir`, `--run-dir`), or a value of the wrong form (`--method`, `--parameters`, `--max-argument-combinations`). | None; for `run-tests` whose `--run-dir` is an existing directory, `results.json` (`error`) and `manifest.json`, as the contract's `run-tests` requires |
-| `INVALID_JSON`, `MISSING_REQUIRED_FIELDS` | The `--config` file is not JSON, or lacks `assembly` or `method`. | None |
+| `INVALID_JSON`, `MISSING_REQUIRED_FIELDS` | The `--config` file is not JSON, or lacks `assembly` or `methods`. | None |
 | `MISSING_TARGET_APPLICATION` | The assembly does not exist. | `run.json` (`status: failed`), `manifest.json` |
 | `MISSING_TARGET_METHODS` | A method, parameter or field that `calc-app.dll` does not have, e.g. `Calculator.Sub(int,int)`, `-p 2:int` or any `--fields` (the Calculator has none). The message lists all of them. | `run.json` (`status: failed`), `manifest.json` |
 | `INVALID_STRATEGY` | An unknown Strategy, or `interleaving`, `fuzzing` or `sharpdetect`, which are not available. `run.json` then lists the captured arguments of `Add`, which was resolved. | `run.json` (`status: failed`), `manifest.json` |

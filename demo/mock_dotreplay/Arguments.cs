@@ -248,10 +248,15 @@ static class ArgumentParser
     }
 }
 
-/// <summary>The JSON Run configuration file. Its keys are the long option names without the dashes.</summary>
+/// <summary>
+/// The JSON Run configuration file. Its keys are the long option names without the dashes, except
+/// <c>methods</c>, an array of Target methods, which maps to <c>--method</c> (doc/architecture.md, Analyses: Inputs).
+/// </summary>
 static class RunConfiguration
 {
-    static readonly string[] RequiredFields = ["assembly", "method"];
+    static readonly string[] RequiredFields = ["assembly", "methods"];
+
+    static readonly Dictionary<string, string> KeyOptions = new() { ["methods"] = "--method" };
 
     public static IReadOnlyList<string> ToOptions(string path)
     {
@@ -275,7 +280,7 @@ static class RunConfiguration
             throw new StageError(ErrorCodes.InvalidJson, "The Run configuration file must contain a JSON object.");
         }
 
-        var missing = RequiredFields.Where(field => string.IsNullOrEmpty(Json.Str(configuration[field]))).ToList();
+        var missing = RequiredFields.Where(field => !HasValue(configuration[field])).ToList();
         if (missing.Count > 0)
         {
             throw new StageError(ErrorCodes.MissingRequiredFields,
@@ -285,9 +290,13 @@ static class RunConfiguration
         return configuration.SelectMany(field => ToOptions(field.Key, field.Value)).ToList();
     }
 
+    /// <summary>A required field is present when it is a non-empty string or a non-empty array.</summary>
+    static bool HasValue(JsonNode? value) =>
+        value is JsonArray items ? items.Count > 0 : !string.IsNullOrEmpty(Json.Str(value));
+
     static IEnumerable<string> ToOptions(string key, JsonNode? value)
     {
-        var option = "--" + key;
+        var option = KeyOptions.GetValueOrDefault(key, "--" + key);
         return value switch
         {
             JsonArray items => items.SelectMany(item => new[] { option, ScalarText(key, item) }),

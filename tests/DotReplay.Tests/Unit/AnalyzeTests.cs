@@ -32,7 +32,7 @@ public sealed class AnalyzeTests : IDisposable
         {
             ["assembly"] = DotReplayCli.TargetAppPath,
             ["source"] = DotReplayCli.TargetSourcePath,
-            ["method"] = "Com.Example.Calculator.Add(int,int)",
+            ["methods"] = new JsonArray("Com.Example.Calculator.Add(int,int)"),
             ["parameters"] = new JsonArray("0:int", "1:int"),
             ["strategy"] = "record",
         };
