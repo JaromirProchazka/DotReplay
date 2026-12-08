@@ -14,7 +14,7 @@ DotReplay is a modular monolith: one CLI program built from modules with explici
 - **Model.** The Session directory, which is the file part of the Back-end API.
 - **Shared modules.** They are not stages, so using them does not break R23.
   - `Core`: the data formats of the Session directory (schemas, value model, readers and writers) and the stage interface with its error codes. It is used by all modules.
-  - `Instrumentation`: the Mono.Cecil weaver, the recorder runtime and a process runner with timeouts. It is used only by the Analysis and Running stages. The Running stage uses only its process runner, because the contract's `run-tests` must not need the instrumentation used for recording.
+  - `Instrumentation`: the Mono.Cecil weaver, the recorder runtime and a process runner with timeouts. It is used only by the Analysis and Running stages, and constructed by the `Cli`, the composition root (see [Structure](#structure)). The Running stage uses only its process runner, because the contract's `run-tests` must not need the instrumentation used for recording.
 
 The analysis stage runs exactly one Strategy per run (R24, R25). A command-line flag or the Run configuration selects it:
 
@@ -58,6 +58,7 @@ flowchart TB
   CLI --> AN
   CLI --> GEN
   CLI --> RUN
+  CLI --> INS
   AN -. "loads one Strategy" .-> CUSTOM
   GEN -. "selects one" .-> GENS
   AN --> INS
@@ -68,6 +69,8 @@ flowchart TB
 ```
 
 The System is a modular monolith with a dispatching controller. The controller, in the `Cli` module, calls the stage modules (analysis, test generation, test running), which are mutually decoupled: no stage module references another. The stages write their outputs as JSON files in the Session directory (the model) through the `Core` writers. Any Back-end API client can use these outputs. The analysis stage runs one swappable Strategy, selected by the Run configuration or a command-line flag. The Analysis module creates the built-in Strategy or loads the custom one. Solid arrows are compile-time dependencies, and the dotted arrow is the run-time loading of a custom Strategy.
+
+`Cli` depends on `Instrumentation` only as the composition root: it constructs `InstrumentationService` and `TargetProcessRunner` and passes them to the stages (see [Controller](#controller)).
 
 The **test generation stage has swappable test generators**. They are built into the Generation module behind one interface. The run configuration or a command-line flag selects one generator per run, as it selects the strategy in analysis. The default generator is exhaustive combinatorial testing (R31, R32). The temporal trace-based and LLM-based generators of the Java Auto-debugger can be added in O2. A concurrency generator produces tests from the findings of the concurrency strategies (R8, R30, O1). It runs in addition to the selected generator whenever the analysis output contains findings. The contract lists each call in the `callIndices` of at most one test, so the test of a Finding lists the calls of that Finding, and the tests of the selected generator leave those calls out; a test left with no calls has `callIndices: []`. Unlike strategies, generators are not loaded from user assemblies: every strategy writes the common format (R24), so the built-in generators can read the output of any strategy, including a custom one.
 
@@ -101,10 +104,6 @@ Each stage cleans up after itself (R33):
 - **At its end**, also after a failure, the stage removes its working folders. A working folder that cannot be removed, e.g. because a killed process still holds a file, is reported as a warning on the standard error output and is removed at the start of the next run.
 
 Configuration errors are found before any stage starts, so they write and remove nothing. The one exception is `INVALID_ARGUMENTS` of `run-tests` when `--run-dir` names an existing directory: as the contract requires, it is written as the top-level `error` of `results.json` (see [errors.md](errors.md)).
-
-### Controller 
-
-<!-- TODO: Write specification for the Controller. -->
 
 ### Analyses
 
@@ -319,6 +318,8 @@ public sealed class AnalysisStage(
 }
 ```
 
+`AnalysisRequest` and `StrategySelection` are defined under [Controller](#controller), which builds them.
+
 `AnalysisPlan` can only be created by `Validate`, so `Run` never sees an input that was not validated. Other `Core` types: `StageError(ErrorCode, message)`, `StageReport(StageStatus, ErrorCode?, message?)`, `ValueLimits(MaxDepth, MaxElements, MaxStringLength, MaxValues)`, `RecordingSettings(ValueLimits Limits, int MaxCalls)`, `RecordedFields(Exit, Outcome)`, `InstrumentationException`, and `MethodSignature`. `MethodSignature` is a value object that parses the signature format of [Inputs](#inputs), e.g. `Ns.Type.Method(int,string)` or `Ns.Box<T>.Put(T)`, keeps the text as the User wrote it, and resolves C# aliases, as `MethodSpec` and `TypeNames` did in the Mono.Cecil experiment.
 
 #### Class design
@@ -477,7 +478,7 @@ For `PARTIAL`, the error code and message are still printed to the standard erro
 
 ### Test Generation
 
-This section implements the [test_generation.md](use-cases/test_generation.md) use case. The table under Flow maps each of its steps and alternative flows to the class that carries it out.
+This section implements the [test_generation.md](use-cases/test_generation.md) use case.
 
 > **NOTE:** This section specifies how the stage is built. It covers R4, R12 (in part), R13, R22, R26, R28, R30, R31 and R33. For R30, the stage accepts `threads` and `findings`. R8 (O1) and R32 are left open.
 >
@@ -790,7 +791,7 @@ This section describes who raises each error and fault of [errors.md](errors.md)
 
 ### Test Running
 
-This section implements the [tests_run.md](use-cases/tests_run.md) use case. The table under Flow maps each of its steps, alternative flows and postconditions to the class that carries it out.
+This section implements the [tests_run.md](use-cases/tests_run.md) use case.
 
 > **NOTE:** This section specifies how the stage is built. It covers R5, R11, R20, R23, R26, R27, R28 and R33. The stage is the contract's `run-tests` command.
 >
@@ -1086,3 +1087,431 @@ This section describes who raises each error and fault of [errors.md](errors.md)
 - **SDK and NuGet:** the stage needs the .NET 8 SDK, and the build needs network access or a local package cache (see the test generation limitation "NuGet").
 - **Build time:** the build has no timeout; only the User's cancellation stops it.
 - **Concurrent commands:** two commands that write the same Session directory at the same time are not supported.
+
+### Controller
+
+This section implements the [pipeline_run.md](use-cases/pipeline_run.md) use case. It also implements the parts of the stage use cases that happen outside a stage:
+- reading the command ([analysis.md](use-cases/analysis.md) 1, 1.a, 1.a.a and 1.b; [test_generation.md](use-cases/test_generation.md) 1.c; [tests_run.md](use-cases/tests_run.md) 1.b);
+- the User's cancellation (\*.a);
+- an unexpected failure outside a stage (\*.c);
+- the exit code ([tests_run.md](use-cases/tests_run.md) postcondition 4).
+
+> **NOTE:** This section specifies how the `Cli` module is built. It covers R6, R9, R17, R18, R20, R23, R25, R26 and R28. Contract v1 specifies the command line of `run-tests` only. It expects a full run, but leaves its command to the backend.
+>
+> In the full run, the design reproduces the Calculator `manifest.json` of the mock in [`demo/mock_dotreplay/`](../demo/mock_dotreplay), with the `nextStep` key added.
+
+#### Inputs
+
+| Command | What it runs | Options | Run configuration |
+| --- | --- | --- | --- |
+| `dotreplay [options]` | The full run: the three stages in order | The options of [Analyses](#analyses), and `--max-argument-combinations`, `--generator` and `--test-timeout` | `--config` |
+| `dotreplay analyze [options]` | The analysis stage | The options of [Analyses](#analyses) | `--config` |
+| `dotreplay generate-tests --run-dir <dir> [options]` | The test generation stage | The options of [Test Generation](#test-generation) | no |
+| `dotreplay run-tests --run-dir <dir> [--test <testId>]… [--test-timeout <s>]` | The test running stage | The options of [Test Running](#test-running) | no |
+| `dotreplay --help` | Nothing: prints the usage and exits with `0` | `-h` or `--help` in the place of an option | |
+
+**Command line.**
+
+- The first token selects `analyze`, `generate-tests` or `run-tests`. A first token that is neither a command nor an option is an unknown command. Otherwise the command is the full run.
+- Every other token is an option or the value that follows it. A value is the next token, taken as it is, even if it starts with `-`.
+- An option is written `--name value` or `--name=value`, with the long names of the Inputs tables; only `-h` has a short form.
+- A token in the place of an option that is not an option is reported by its position, not by its text, because it may be an application argument (R18).
+- `--method`, `--strategy-option` and `--test` are repeatable. Any other option given twice keeps its last value.
+- `--fields` is split at commas outside `<>`, `--args` at whitespace, and `--strategy-option` at its first `=`.
+- Paths (`--assembly`, `--source`, `--output-dir`, `--run-dir`, `--strategy-assembly`, `--config`) are made absolute against the current directory.
+- Defaults are those of the Inputs tables of the stages. `--test-timeout` has no default in the request; test running resolves it.
+
+**Run configuration.** `--config <file>` names a JSON Run configuration, for the full run and `analyze` only.
+
+- Its keys are the Run configuration keys of the Inputs tables of the three stages:
+  - strings: `assembly`, `source`, `outputDir` and `generator`;
+  - arrays of strings: `methods`, `fields` and `args`;
+  - numbers: `timeoutSeconds`, `maxDepth`, `maxElements`, `maxStringLength`, `maxValues`, `maxCalls`, `maxArgumentCombinations` and `testTimeoutSeconds`;
+  - `strategy`: a built-in Strategy name, or an object with an optional `assembly` (string), `type` (the type in that assembly, or a built-in name without `assembly`) and `options` (an object whose values are strings, numbers or booleans, passed on as text). An object with neither `type` nor `assembly` selects `record`.
+- Relative paths in the file are resolved against the file's folder.
+- A command uses the keys it needs and ignores the other known keys, so one file serves both `analyze` and the full run.
+- Options on the command line override the file key by key:
+  - A list on the command line replaces the file's list.
+  - A Strategy selected on the command line (`--strategy` or `--strategy-assembly`) replaces the file's `strategy` as a whole.
+  - `--strategy-option` values override the file's options of the same key.
+
+**Validation order.** All of it happens before any stage starts:
+
+1. `CommandLineParser` checks the command line. An unknown command or option, or a missing value, is `INVALID_ARGUMENTS`.
+2. `RunConfigurationReader` checks the file:
+   - A `--config` file that does not exist or cannot be read is `INVALID_ARGUMENTS`.
+   - A file that is not valid JSON, is not an object, or has an unknown key or a value of the wrong JSON type is `INVALID_JSON`.
+3. `RequestBuilder` merges the command line and the file, and checks:
+   - **The required options:** `--assembly`, at least one `--method` and `--output-dir` for the full run and `analyze`, and `--run-dir` for the other commands. They are checked after the merge, and every missing one is reported at once: with `MISSING_REQUIRED_FIELDS` when `--config` was given, otherwise with `INVALID_ARGUMENTS`.
+   - **The values, wherever they were given (`INVALID_ARGUMENTS`):**
+     - a limit or timeout that is not a positive integer;
+     - a Target method signature that `MethodSignature` cannot parse;
+     - a `--strategy-option` without `=`;
+     - a generator that the Generation module does not have.
+
+     Only the keys that the command uses are checked.
+
+**Sensitive data (R18).** The application arguments live only in memory, in the `TargetApplication` of the `AnalysisRequest`. The Cli never writes them to a file or to the output, and no message contains them. The Run configuration file is only read.
+
+#### Components
+
+```mermaid
+flowchart LR
+  subgraph CLI["Cli"]
+    PROG["Program"]
+    SIG["CancellationSignal"]
+    FAC["StageFactory"]
+    CTRL["Controller"]
+    PARSE["CommandLineParser"]
+    CONF["RunConfigurationReader"]
+    REQ["RequestBuilder"]
+    INV["StageInvoker"]
+    MAN["ManifestRecorder"]
+    HINT["NextStepAdvisor"]
+    EXIT["ExitCodes"]
+    OUT["ConsoleReporter"]
+  end
+  AN["Analysis: AnalysisStage"]
+  GEN["Generation: GenerationStage"]
+  RUN["Running: TestRunningStage"]
+  INS["Instrumentation"]
+  CORE["Core: SessionDirectory, Manifest model, StageReport, StageError"]
+  PROG --> SIG
+  PROG --> FAC
+  PROG --> CTRL
+  CTRL --> PARSE
+  CTRL --> CONF
+  CTRL --> REQ
+  CTRL --> INV
+  CTRL --> MAN
+  CTRL --> HINT
+  CTRL --> EXIT
+  CTRL --> OUT
+  CTRL --> FAC
+  FAC --> AN
+  FAC --> GEN
+  FAC --> RUN
+  FAC -- "constructs" --> INS
+  INV --> AN
+  INV --> GEN
+  INV --> RUN
+  CLI --> CORE
+```
+
+`Cli` is the composition root.
+- It references the three stage modules and `Core`. It references `Instrumentation` only to construct `InstrumentationService` and `TargetProcessRunner` (see [Structure](#structure)).
+- `StageFactory` creates only the stages that a command calls. So `run-tests` never loads the recording instrumentation, as the contract requires, nor Roslyn.
+- Through `Core`, the Cli reads `manifest.json`, `counts.tests` of `run.json` and `results.json`. In the Session directory it writes only `manifest.json`.
+
+#### Flow
+
+The numbers are the steps of [pipeline_run.md](use-cases/pipeline_run.md).
+
+```mermaid
+sequenceDiagram
+  participant P as Program
+  participant C as Controller
+  participant ST as Stage
+  participant M as ManifestRecorder
+  P->>C: Execute(args, token of CancellationSignal)
+  C->>C: 1. CommandLineParser, RunConfigurationReader, RequestBuilder
+  C->>M: generate-tests only: ReadAnalysisEntry
+  C->>ST: StageInvoker: Validate(request), then Run(plan, token)
+  ST-->>C: StageReport
+  C->>M: Record(stage, report)
+  C-->>P: ExitCodes.For(report)
+```
+
+The full run:
+
+```mermaid
+sequenceDiagram
+  participant C as Controller
+  participant AN as AnalysisStage
+  participant GEN as GenerationStage
+  participant RUN as TestRunningStage
+  participant M as ManifestRecorder
+  participant SD as SessionDirectory
+  C->>C: 1. parse the command line and the Run configuration into Command.FullRun
+  C->>AN: 2. Validate(request), Run(plan)
+  AN-->>C: StageReport
+  C->>M: Record(analysis)
+  Note over C: stop after FAILED (2.a) or CANCELLED (*.a), go on after PARTIAL (2.b)
+  C->>M: ReadAnalysisEntry
+  C->>GEN: 3. Validate(request with the analysis entry), Run(plan)
+  GEN-->>C: StageReport
+  C->>M: Record(testGeneration)
+  Note over C: stop after FAILED (3.a) or CANCELLED, go on after PARTIAL (3.b)
+  C->>RUN: 4. Validate(request with all tests), Run(plan)
+  RUN-->>C: StageReport
+  C->>M: Record(testRunning)
+  C->>SD: 5. if test running ran: read counts.tests of run.json, and results.json
+  C->>C: NextStepAdvisor.Advise, ConsoleReporter prints the hint
+  C->>M: WriteNextStep(hint)
+```
+
+**Configuration errors** (1.a.a, 1.b) end the command before any stage starts, with exit code `1`. Nothing in the Session directory is written or removed. The one exception is `INVALID_ARGUMENTS` of `run-tests` when the last `--run-dir` names an existing directory. There, the controller passes the error to `TestRunningStage.Fail` and records the test running as `FAILED`, as [Test Running](#test-running) requires.
+
+**Requests.**
+- Test generation gets the Manifest's analysis entry through `ManifestRecorder.ReadAnalysisEntry`, in `generate-tests` and in the full run alike (see [Test Generation](#test-generation)).
+- The full run passes `--output-dir` as the `RunDirectory` of test generation and test running, and runs all tests.
+
+**Stopping rule.**
+- The full run stops after a stage whose report is `FAILED` or has the code `CANCELLED` (2.a, 3.a, \*.a).
+- It goes on after any other `PARTIAL` (2.b, 3.b). `TEST_TIMEOUT` (4.b) and `TEST_RUN_CRASHED` (4.a) end the last stage anyway.
+- The full run never decides what to run from the content of the outputs (R23).
+- A Manifest that cannot be written is only a warning (see `ManifestRecorder`), so it changes neither the stopping rule nor the exit code.
+- After the last stage that ran, also after a stop, it writes the next-step hint (step 5).
+
+**Cancellation** (\*.a).
+- `CancellationSignal` keeps the process alive at every Ctrl+C. The first one cancels the token; later ones change nothing.
+- The controller never checks the token itself. It passes the token to the stage that runs, or to the next one it calls, and that stage ends with `CANCELLED`. So the Manifest always names the cancelled stage.
+
+**Unexpected exceptions** (\*.c) become `INTERNAL_ERROR`. What is written depends on when the exception occurs:
+- **Before the request is built:** the error is handled like `INVALID_ARGUMENTS` of `run-tests`.
+  - `CommandLineParser.FindSessionDirectory` finds the last `--run-dir` on the command line, or `--output-dir` for `analyze` and the full run.
+  - If it names an existing directory, the error goes to the stage's `Fail` (test generation, test running), and the stage is recorded as `FAILED`. For `analyze` and the full run, only the analysis entry is recorded.
+  - Otherwise the error is only printed.
+- **From the request until the stage's entry is recorded**, in the Cli or escaping from the stage that the controller is about to call or has called:
+  - `StageInvoker` passes the error to the stage's `Fail` (test generation and test running), and the stage is recorded as `FAILED`.
+  - The analysis stage has no `Fail`, so for it only the Manifest is written (see [Analyses](#analyses)).
+- **After the last entry, while the hint is made:** the error is printed, the Manifest keeps its entries, and the exit code is that of the last stage.
+
+**Write order.** Each stage writes its own files. The controller then writes the stage's Manifest entry, and the full run writes the hint last (R28). Every write of `manifest.json` is atomic.
+
+#### Interface design
+
+```csharp
+public sealed class Controller(
+    StageFactory stages, RunConfigurationReader configuration,
+    ManifestRecorder manifest, ConsoleReporter console, string currentDirectory)
+{
+    public int Execute(IReadOnlyList<string> args, CancellationToken cancellation);  // returns the exit code
+}
+
+public sealed record CommandLine(
+    CommandName Name,                                    // FullRun, Analyze, GenerateTests, RunTests or Help
+    IReadOnlyList<KeyValuePair<string, string>> Options); // long option names and their values, in order
+
+public sealed record RunConfiguration(                   // one property per key; null: the key is absent
+    string? Assembly, IReadOnlyList<string>? Methods, IReadOnlyList<string>? Fields,
+    IReadOnlyList<string>? Args, string? Source, string? OutputDir,
+    StrategySelection? Strategy, string? Generator,
+    IReadOnlyDictionary<string, decimal> Numbers);       // timeoutSeconds, maxDepth, …, as written
+                                                         // paths are absolute, against the file's folder
+
+public abstract record Command
+{
+    public sealed record FullRun(AnalysisRequest Analysis, int MaxArgumentCombinations,
+                                 string Generator, TimeSpan? TestTimeout) : Command;
+    public sealed record Analyze(AnalysisRequest Request) : Command;
+    public sealed record GenerateTests(string RunDirectory, int MaxArgumentCombinations,
+                                       string Generator) : Command;     // the Controller adds the analysis entry
+    public sealed record RunTests(TestRunRequest Request) : Command;
+    public sealed record Help : Command;
+}
+
+public static class StageInvoker
+{
+    public static StageReport Invoke<TPlan>(Func<TPlan> validate, Func<TPlan, StageReport> run,
+                                            Action<StageError>? fail);
+        // StageError: CANCELLED -> PARTIAL, any other code -> FAILED;
+        // any other exception -> INTERNAL_ERROR, passed to fail, then FAILED
+}
+
+public sealed class ManifestRecorder(TimeProvider clock, ConsoleReporter console)
+{
+    public void Record(SessionDirectory session, StageName stage, StageReport report);
+        // sets the stage's entry and removes nextStep; for the analysis, starts a new Manifest;
+        // writes nothing if the directory does not exist; a failed write is a warning
+    public void WriteNextStep(SessionDirectory session, string hint);   // a failed write is a warning
+    public StageReport? ReadAnalysisEntry(SessionDirectory session);
+        // null: no Manifest, no entry, or an unreadable Manifest (with a warning)
+}
+```
+
+The analysis request, which [Analyses](#analyses) names but does not define, lives in the Analysis module:
+
+```csharp
+public sealed record AnalysisRequest(
+    TargetApplication Application,             // --assembly, --args (memory only, R18), --source
+    IReadOnlyList<MethodSignature> Methods,    // --method, in the order given: targetId = position
+    IReadOnlyList<string> Fields,              // --fields
+    string OutputDirectory,                    // --output-dir
+    StrategySelection Strategy,
+    TimeSpan Timeout,                          // --timeout
+    RecordingSettings Settings);               // the value limits and --max-calls
+
+public sealed record StrategySelection(        // the input of StrategyLoader.Load
+    string? Name,                              // a built-in name, or the type in Assembly;
+                                               // null only with Assembly: its only Strategy
+    string? Assembly,                          // --strategy-assembly; null: built in
+    StrategyOptions Options);                  // --strategy-option, as text
+```
+
+The controller calls the stages only through the methods that [Analyses](#analyses), [Test Generation](#test-generation) and [Test Running](#test-running) define: `Validate`, `Run` and `Fail`. The Cli uses these `Core` types:
+
+- `SessionDirectory`. It reads and writes `manifest.json`, reads `counts.tests` of `run.json` and reads `results.json`.
+- `ManifestFile(Stages, NextStep)` and `ManifestEntry(StageReport Report, DateTimeOffset CompletedAt)`, the model of `manifest.json`. The stages also use it when they remove Manifest entries (R33).
+- `StageName { Analysis, TestGeneration, TestRunning }`, with the Manifest keys `analysis`, `testGeneration` and `testRunning`.
+- `StageReport`, `StageStatus { Complete, Partial, Failed }`, `StageError` and `ErrorCode`.
+- `MethodSignature`, `TargetApplication`, `RecordingSettings`, `ValueLimits` and `StrategyOptions`.
+- `ResultsFile`.
+
+#### Class design
+
+```mermaid
+classDiagram
+  class Controller {
+    +Execute(args, cancellation) int
+  }
+  class CommandLineParser {
+    +Parse(args)$ CommandLine
+    +FindSessionDirectory(args)$ string
+  }
+  class RunConfigurationReader {
+    +Read(path) RunConfiguration
+  }
+  class RequestBuilder {
+    +Build(commandLine, configuration, generators, currentDirectory)$ Command
+  }
+  class StageInvoker {
+    +Invoke(validate, run, fail)$ StageReport
+  }
+  class ManifestRecorder {
+    +Record(session, stage, report)
+    +WriteNextStep(session, hint)
+    +ReadAnalysisEntry(session) StageReport
+  }
+  class NextStepAdvisor {
+    +Advise(reports, testCount, results, runDirectory)$ string
+  }
+  class ExitCodes {
+    +For(report)$ int
+  }
+  class StageFactory {
+    +Analysis(session) AnalysisStage
+    +Generation(session) GenerationStage
+    +Running(session) TestRunningStage
+    +GeneratorNames IReadOnlySet~string~
+  }
+  class CancellationSignal {
+    +Token CancellationToken
+  }
+  class ConsoleReporter
+  class Program
+  Program --> CancellationSignal
+  Program --> StageFactory
+  Program --> Controller
+  Controller --> CommandLineParser
+  Controller --> RunConfigurationReader
+  Controller --> RequestBuilder
+  Controller --> StageFactory
+  Controller --> StageInvoker
+  Controller --> ManifestRecorder
+  Controller --> NextStepAdvisor
+  Controller --> ExitCodes
+  Controller --> ConsoleReporter
+  ManifestRecorder --> ConsoleReporter
+```
+
+All classes are in the `Cli` module.
+
+| Class | Responsibility |
+| --- | --- |
+| `Program` | The entry point. It creates: <ul><li>`CancellationSignal` and `ConsoleReporter`;</li><li>`RunConfigurationReader`;</li><li>`ManifestRecorder`, with `TimeProvider.System`;</li><li>`StageFactory`;</li><li>`Controller`, with `Environment.CurrentDirectory`.</li></ul> It then calls `Execute` and returns its exit code. |
+| `CancellationSignal` | Handles `Console.CancelKeyPress`. It sets `Cancel` at every Ctrl+C, so that the process keeps running. The first Ctrl+C cancels its token; later ones change nothing. |
+| `StageFactory` | Creates a stage with its collaborators for one `SessionDirectory`, only when the controller asks for it: <ul><li>`AnalysisStage`, with `InstrumentationService`, `StrategyLoader` and `TimeProvider.System`;</li><li>`GenerationStage`, with `TargetResolver`, the generators (`ExhaustiveGenerator`) and `CompileChecker`;</li><li>`TestRunningStage`, with `TestProjectBuilder` and `TestHostRunner` on one `TargetProcessRunner`, and the path of `DotReplay.TestHost.dll` next to the Cli.</li></ul> It also gives the generator names, for `RequestBuilder`. |
+| `CommandLineParser` | Pure. Splits the arguments into a `CommandLine`, with the syntax and the options under Inputs (`INVALID_ARGUMENTS`). `FindSessionDirectory` returns the last `--run-dir`, or `--output-dir` for `analyze` and the full run, even when other arguments are invalid. |
+| `RunConfigurationReader` | Reads the `--config` file and checks: <ul><li>its JSON syntax;</li><li>that it is an object;</li><li>the keys and their JSON types (`INVALID_JSON`).</li></ul> It returns a `RunConfiguration`, with paths made absolute against the file's folder; numbers are kept as written, for `RequestBuilder` to check. A missing or unreadable file is `INVALID_ARGUMENTS`. |
+| `RequestBuilder` | Pure. Merges the command line over the Run configuration, applies the defaults, checks the required options and the values as listed under Inputs, and builds the `Command` with its request. |
+| `Controller` | Runs one command as the Flow describes: <ul><li>gets the stages from `StageFactory` and calls them through `StageInvoker`;</li><li>records each report with `ManifestRecorder`;</li><li>in the full run, stops by the stopping rule and writes the hint;</li><li>prints the errors with `ConsoleReporter`;</li><li>returns the exit code from `ExitCodes`.</li></ul> It never writes `run.json`, `results.json` or any other file a stage owns. |
+| `StageInvoker` | Calls `Validate`, then `Run`, and turns their result into a `StageReport`: <ul><li>a returned report stays as it is;</li><li>a `StageError` with `CANCELLED` becomes `PARTIAL`;</li><li>a `StageError` with any other code becomes `FAILED`;</li><li>any other exception becomes `INTERNAL_ERROR`, which it passes to the stage's `Fail` when there is one. If `Fail` throws, the exception is dropped.</li></ul> |
+| `ManifestRecorder` | Writes the Manifest through `SessionDirectory`, only into a Session directory that exists. <ul><li>`Record` sets the stage's entry from the report, with `completedAt` from the clock. It removes `nextStep`, which the stage's output made stale.</li><li>For the analysis, `Record` starts a new Manifest, because the analysis normally replaces every earlier output (R33).</li><li>An unreadable `manifest.json` is replaced by a new one, with a warning.</li><li>A write that fails is a warning, not an error. So it changes neither the stage's status nor the exit code; the contract's `run-tests` must end with `0` when the tests ran.</li></ul> |
+| `NextStepAdvisor` | Pure. Builds the next-step hint from the reports of the full run, `counts.tests` of `run.json` and `results.json`, as the table under Output says. |
+| `ExitCodes` | Pure. Maps the report of the last stage that ran to the exit code: `130` for `CANCELLED`; `1` for `FAILED` and `TEST_RUN_CRASHED`; `0` otherwise, also for `PARTIAL`. A configuration error and an `INTERNAL_ERROR` before the request is built are `1`, and `--help` is `0`. |
+| `ConsoleReporter` | Writes the lines of the controller under Output: progress to the standard output, errors and warnings to the standard error output. It never writes the application arguments. |
+
+#### Output
+
+**`manifest.json`** (the Manifest), a DotReplay addition to the Session directory:
+
+```json
+{
+  "schemaVersion": 1,
+  "stages": {
+    "analysis": { "status": "PARTIAL", "code": "TIMEOUT", "message": "The Target application ran longer than 300 s.", "completedAt": "2026-01-01T00:00:00Z" },
+    "testGeneration": { "status": "COMPLETE", "completedAt": "2026-01-01T00:00:00Z" },
+    "testRunning": { "status": "COMPLETE", "completedAt": "2026-01-01T00:00:00Z" }
+  },
+  "nextStep": "The Test suite is based on incomplete values (TIMEOUT: …). All 9 tests passed. Validate the bug fix, …"
+}
+```
+
+- `stages` has one entry per stage that ran. An entry is replaced when its stage runs again, and removed by the stages as [Stages](#stages) says (R33).
+- `status` is `COMPLETE`, `PARTIAL` or `FAILED`.
+- `code` and `message` are the report's, also for a `PARTIAL` with a code; test generation needs them (see [Test Generation](#test-generation)). A `PARTIAL` without a code (a limit) has only `message`.
+- `completedAt` is the time the stage's entry was written, in UTC, to the second.
+- `nextStep` is the next-step hint of the last full run, a text for the User. Any later stage that runs removes it.
+
+**Next-step hint** (step 5). The first matching row gives the text.
+
+- When the analysis was `PARTIAL` (2.b), the hint starts by saying that the Test suite is based on incomplete values. It gives the analysis's code, if any, and message.
+- The first three rows need no file. For the later rows, `NextStepAdvisor` reads `counts.tests` of `run.json` and `results.json`. If one of them cannot be read, the hint tells the User to inspect `results.json`.
+
+| Case | The hint tells the User to | Flow |
+| --- | --- | --- |
+| A stage reported `CANCELLED` | start the full run again, because the run was cancelled | \*.a |
+| The analysis or test generation is `FAILED` | fix the input named by the error code and start the full run again | 2.a, 3.a |
+| Test running is `FAILED` | fix the problem named by the error code and run `dotreplay run-tests --run-dir <dir>` again, or start a new full run if a Target method changed | 4.c |
+| `counts.tests` is 0 | choose other Target methods, because no Target method was called | 5 |
+| Test running reported `TEST_RUN_CRASHED` | inspect the tests with status `failed`, `timeout` or `error`, if any, and rerun the tests that have no result with `dotreplay run-tests --run-dir <dir> --test <testId>` | 4.a |
+| Some tests have status `failed`, `timeout` or `error` | inspect their Argument values, fix the bug and rerun them with `dotreplay run-tests --run-dir <dir> --test <testId>`. The first 10 are listed, with their number | 5, 4.b |
+| Otherwise | validate the bug fix, or choose other Target methods and start a new full run if the bug was not reproduced. Skipped tests are counted | 5 |
+
+**Standard output and error.** Neither is part of the contract, and no client parses them.
+
+- Standard output: a line when each stage starts and one with its status when it ends. At the end of a full run, `Next step: <hint>`. The stages add their own lines.
+- Standard error: every error as `Error: <CODE>: <message>`, also the code of a `PARTIAL` report; warnings as `Warning: <message>`.
+- After a configuration error, the line `Run 'dotreplay --help' for usage.`
+
+**Exit codes**, as [errors.md](errors.md) defines them:
+
+| Exit code | When |
+| --- | --- |
+| `0` | `--help`, or the last stage that ran is `COMPLETE` or `PARTIAL`, except as below |
+| `1` | a configuration error, an `INTERNAL_ERROR` before the request is built, a `FAILED` stage, or `TEST_RUN_CRASHED` |
+| `130` | `CANCELLED` |
+
+#### Failures
+
+This section describes who raises each error of [errors.md](errors.md) in the controller, and what each one writes. The errors of a stage are in that stage's Failures table; the controller records them in the Manifest and maps them to the exit code as above.
+
+| Code | Raised by | Manifest | Session directory | Exit code |
+| --- | --- | --- | --- | --- |
+| `INVALID_ARGUMENTS` | `CommandLineParser`, `RunConfigurationReader`, `RequestBuilder` | not written | not changed | 1 |
+| `INVALID_ARGUMENTS` of `run-tests` whose `--run-dir` names an existing directory | the same → `TestRunningStage.Fail` | test running `FAILED` | the top-level `error` of `results.json`; earlier results kept | 1 |
+| `INVALID_JSON` | `RunConfigurationReader` | not written | not changed | 1 |
+| `MISSING_REQUIRED_FIELDS` | `RequestBuilder` | not written | not changed | 1 |
+| `CANCELLED` | `CancellationSignal` → the stage | the stage `PARTIAL` | as the stage's Failures table says | 130 |
+| `INTERNAL_ERROR` before the request is built | `Controller` → the stage's `Fail` | the stage `FAILED`, if `FindSessionDirectory` names an existing directory | as the stage's Failures table says for `INTERNAL_ERROR`, if that directory exists | 1 |
+| `INTERNAL_ERROR` from the request until the stage's entry | `Controller`, `StageInvoker` → the stage's `Fail` | the stage `FAILED` | as the stage's Failures table says for `INTERNAL_ERROR` | 1 |
+| `INTERNAL_ERROR` while the hint is made | `Controller` | entries kept, no `nextStep` | not changed | the last stage's |
+| a Manifest that cannot be written (a warning, no error code) | `ManifestRecorder` | not written | the stage's files as it wrote them | the stage's |
+
+#### Limitations and open points
+
+- **Cancellation:** only Ctrl+C is caught. A client that ends the process from outside gets no `CANCELLED` and no Manifest entry. The next run removes the working folders (R33), and every contract file is still whole, because it is written atomically.
+- **Stuck stage:** later presses of Ctrl+C change nothing, so a stage that does not end after the cancellation can only be killed from outside.
+- **Manifest write:** a Manifest that cannot be written is only a warning with no error code, an exception to R26, so the stage's output stands without its entry, against R28.
+- **Next-step hint:** it is English text for the User, so a front end cannot act on it without parsing it. It lists at most 10 tests.
+- **Empty Test suite:** a Test suite left empty because `TEST_COMPILE_ERROR` removed every test also gets the hint that no Target method was called. [pipeline_run.md](use-cases/pipeline_run.md) step 5 does not tell the two apart.
+- **Hint only after a full run:** `analyze`, `generate-tests` and `run-tests` write no hint, so R6 is met only by the full run.
+- **Arguments with spaces:** `--args` is split at whitespace, so such an argument can be given only in the Run configuration.
+- **`INVALID_ARGUMENTS` beyond the use cases:** flow 1.b of [analysis.md](use-cases/analysis.md) and [pipeline_run.md](use-cases/pipeline_run.md) names only invalid command-line options. `INVALID_ARGUMENTS` also covers:
+  - a value of the wrong form in the Run configuration;
+  - a missing required option without `--config`;
+  - a `--config` file that does not exist or cannot be read.
+- **`INTERNAL_ERROR` before the analysis runs:** its cleanup (R33) has not run, so the files of an earlier run stay beside a new Manifest that records only the analysis as `FAILED`, against [pipeline_run.md](use-cases/pipeline_run.md) postcondition 1.
+- **Session directory of an early `INTERNAL_ERROR`:** before the request is built, the Session directory is looked up only on the command line. One given only in the Run configuration gets no Manifest entry.
+- **Concurrent commands:** two commands on the same Session directory are not supported (see [Test Running](#test-running)).

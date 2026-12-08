@@ -5,6 +5,7 @@ This file documents every error, fault and value marker defined in the documenta
 - **Errors** end the stage with the error code and an error message on the standard error output.
   - Configuration errors (`INVALID_ARGUMENTS`, `INVALID_JSON`, `MISSING_REQUIRED_FIELDS`) are found before any stage starts, so the System writes and removes nothing in the Session directory, not even the Manifest. The one exception is `INVALID_ARGUMENTS` of `run-tests`, which the contract requires to be written to `results.json` (see [Test running](#test-running)).
   - Any other error that ends the stage without output is recorded in the Manifest as `FAILED`.
+  - A Manifest that cannot be written after a stage is only a warning, not `SESSION_DIRECTORY_ERROR`: the stage's output stands, and the exit code stays the stage's (see [Controller](architecture.md#controller)).
   - An error that ends the stage while it collects output (a crash, a timeout or a cancellation) keeps the output collected so far, even if it is empty, and the Manifest records it as `PARTIAL`.
 - **Faults** affect a single test. The stage reports the fault and continues with the other tests, and the Manifest records the output as `PARTIAL`.
 - **Value markers** mark a single value in the analysis output file. The stage continues, and the output stays `COMPLETE`.
@@ -19,7 +20,7 @@ Errors and faults tell the User that something in their configuration or Target 
 
 | Code | Meaning | Manifest status | Source |
 | --- | --- | --- | --- |
-| `INVALID_ARGUMENTS` | The command-line options of a command are invalid: an unknown option, a missing value or a value of the wrong form. | not written; for `run-tests` whose `--run-dir` names an existing directory, `FAILED` | [analysis.md](use-cases/analysis.md) 1.b, [pipeline_run.md](use-cases/pipeline_run.md) 1.b, [test_generation.md](use-cases/test_generation.md) 1.c, [tests_run.md](use-cases/tests_run.md) 1.b |
+| `INVALID_ARGUMENTS` | The options of a command are invalid: an unknown option, a missing value, a missing required option when no Run configuration file is given, or a value of the wrong form on the command line or in the Run configuration; or the Run configuration file given by `--config` does not exist or cannot be read. | not written; for `run-tests` whose `--run-dir` names an existing directory, `FAILED` | [analysis.md](use-cases/analysis.md) 1.b, [pipeline_run.md](use-cases/pipeline_run.md) 1.b, [test_generation.md](use-cases/test_generation.md) 1.c, [tests_run.md](use-cases/tests_run.md) 1.b |
 | `CANCELLED` | The User stopped the System (e.g. Ctrl+C). The stage stops the processes it started and keeps the output collected so far, even if it is empty. In the full run, the next stages do not run. | `PARTIAL` | [analysis.md](use-cases/analysis.md) \*.a, [test_generation.md](use-cases/test_generation.md) \*.a, [tests_run.md](use-cases/tests_run.md) \*.a, [pipeline_run.md](use-cases/pipeline_run.md) \*.a |
 | `SESSION_DIRECTORY_ERROR` | The Session directory cannot be created, written, or cleaned of the files of an earlier run (R33). | `FAILED`, if the Manifest can be written | [analysis.md](use-cases/analysis.md) \*.b, [test_generation.md](use-cases/test_generation.md) \*.b, [tests_run.md](use-cases/tests_run.md) \*.b |
 | `INTERNAL_ERROR` | An unexpected failure of the System itself. | `FAILED` | [analysis.md](use-cases/analysis.md) \*.c, [test_generation.md](use-cases/test_generation.md) \*.c, [tests_run.md](use-cases/tests_run.md) \*.c |
@@ -28,8 +29,8 @@ Errors and faults tell the User that something in their configuration or Target 
 
 | Code | Meaning | Manifest status | Source |
 | --- | --- | --- | --- |
-| `INVALID_JSON` | The Run configuration file is not valid JSON. | not written | [analysis.md](use-cases/analysis.md) 1.a.a |
-| `MISSING_REQUIRED_FIELDS` | The Run configuration file lacks required fields. | not written | [analysis.md](use-cases/analysis.md) 1.a.a, R17 |
+| `INVALID_JSON` | The Run configuration file is not valid JSON, is not a JSON object, or has an unknown key or a value of the wrong JSON type. | not written | [analysis.md](use-cases/analysis.md) 1.a.a |
+| `MISSING_REQUIRED_FIELDS` | A Run configuration file was given, and a required option is given neither in it nor on the command line. The message lists all of them. | not written | [analysis.md](use-cases/analysis.md) 1.a.a, R17 |
 | `MISSING_TARGET_APPLICATION` | The Target application does not exist or is not a .NET assembly. | `FAILED` | [analysis.md](use-cases/analysis.md) 2.a, R17 |
 | `MISSING_TARGET_METHODS` | Some Target methods or fields are not present in the Target application, or a field cannot be read by any Target method. The message lists all of them. | `FAILED` | [analysis.md](use-cases/analysis.md) 3.a, R16 |
 | `INVALID_STRATEGY` | The selected Strategy cannot be loaded or is invalid. | `FAILED` | [analysis.md](use-cases/analysis.md) 4.a, R25 |
