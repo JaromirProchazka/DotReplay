@@ -1,16 +1,17 @@
 # Pipeline Run
 
-- **Requirements covered:** R6, R9, R26, R33
+- **Requirements covered:** R6, R9, R17, R18, R20, R23, R25, R26, R28, R33
 - **Preconditions:**
   1. The System is installed with all its dependencies.
   2. The User has a CLI Target application.
   3. The User has CLI arguments as configuration for the Target application.
   4. The User has Target methods relevant to the bug (they might be generated from logs).
   5. A configured analysis Strategy is accessible to the System (if none is provided, the default is the `record` Strategy).
+  6. The System has the selected test generator (if none is selected, the default is the `exhaustive` generator: Exhaustive combinatorial testing).
 
 ## Basic Flow
 
-1. User runs the System in the full run mode (`dotreplay [options]`), giving the path to the Target application, the application CLI arguments, a list of Target methods, the Session directory and optionally the Strategy and `maxArgumentCombinations` as CLI arguments.
+1. User runs the System in the full run mode (`dotreplay [options]`), giving the path to the Target application, the application CLI arguments, a list of Target methods, the Session directory and optionally the Strategy, the test generator, `maxArgumentCombinations` and the test timeout as CLI arguments.
 2. System runs the analysis stage as in [analysis.md](analysis.md), steps 2 to 6. It removes the outputs of an earlier run (R33), writes `run.json` and the analysis output file to the Session directory and records the stage in the Manifest.
 3. System runs the test generation stage as in [test_generation.md](test_generation.md). It writes the Test suite, adds the number of tests to `run.json` and records the stage in the Manifest.
 4. System runs all tests of the Test suite as in [tests_run.md](tests_run.md). It writes the test results and records the stage in the Manifest.
@@ -21,19 +22,21 @@
 
 ## Alternative Flows
 
-- 1.a. User gives the Target application, the application CLI arguments, the Strategy and a list of Target methods in a JSON Run configuration file, as in [analysis.md](analysis.md) flow 1.a. System validates the file and continues with step 2.
-  - 1.a.a. Validation fails; System terminates with the `INVALID_JSON` or `MISSING_REQUIRED_FIELDS` error and an error message. No Manifest is written.
-- 1.b. The command-line options are invalid, as in [analysis.md](analysis.md) flow 1.b; System terminates with the `INVALID_ARGUMENTS` error and an error message. No Manifest is written.
+- 1.a. User gives the inputs of step 1 in a JSON Run configuration file, as in [analysis.md](analysis.md) flow 1.a. System validates the file and continues with step 2.
+  - 1.a.a. The file is invalid as in [analysis.md](analysis.md) flow 1.a.a; System terminates with the `INVALID_JSON` or `MISSING_REQUIRED_FIELDS` error and an error message. No Manifest is written.
+- 1.b. The options or the Run configuration file are invalid, as in [analysis.md](analysis.md) flow 1.b, the test generator is unknown, or the first argument is an unknown command; System terminates with the `INVALID_ARGUMENTS` error and an error message. No Manifest is written.
 - 2.a. The analysis stage ends with an error and the Manifest records it as `FAILED`; `run.json` is still written, with status `failed` and the error. System does not run the next stages. The next-step hint tells the User to fix the input named by the error code and start the full run again.
-- 2.b. The analysis stage ends as `PARTIAL` because of `TIMEOUT` or `TARGET_CRASHED`, and `run.json` gets status `failed` and the error, or because the `maxCalls` limit was reached, and `run.json` keeps status `ok`; System continues with step 3 using the values captured so far. A call that did not finish has an `exit` of `null` and no `outcome`. The next-step hint says that the Test suite is based on incomplete values.
+- 2.b. The analysis stage ends as `PARTIAL` because of `TIMEOUT`, `TARGET_CRASHED` or `CANCELLED` (the User stopped the System, e.g. with Ctrl+C to end a long-running Target application), and `run.json` gets status `failed` and the error, or because the `maxCalls` limit was reached, and `run.json` keeps status `ok`; System continues with step 3 using the values captured so far. A call that did not finish has an `exit` of `null` and no `outcome`. The next-step hint says that the Test suite is based on incomplete values.
 - 3.a. The test generation stage ends with an error and the Manifest records it as `FAILED`; `run.json` gets status `failed` and the error. System does not run the tests. The next-step hint tells the User to fix the input named by the error code and start the full run again.
 - 3.b. The test generation stage ends as `PARTIAL` (the `maxArgumentCombinations` limit was reached, or a `TEST_COMPILE_ERROR` fault removed a test); System continues with step 4 using the tests that were generated.
 - 4.a. The test running stage crashes (`TEST_RUN_CRASHED`) and the Manifest records it as `PARTIAL`; `results.json` keeps the test results collected so far and gets a top-level `error`, and `run.json` does not change. System continues with step 5; the next-step hint also tells the User to rerun the tests that have no result.
 - 4.b. A test reports the `TEST_TIMEOUT` fault; its result has status `timeout` with the fault in its message, and the Manifest records the output as `PARTIAL`. System continues with step 5 and counts the test among those to inspect.
 - 4.c. The test running stage ends with an error and the Manifest records it as `FAILED` (e.g. `TEST_BUILD_FAILED`); `results.json`, if it can be written, gets a top-level `error`, and `run.json` does not change. System does not decide the next action from the test results as in step 5. The next-step hint tells the User to fix the problem named by the error code and run `dotreplay run-tests --run-dir <dir>` again, or to start a new full run if a Target method changed.
-- \*.a. The User stops the System (e.g. Ctrl+C) during any stage; the stage ends with the `CANCELLED` error as in its use case, keeps the output collected so far and the Manifest records it as `PARTIAL`. System does not run the next stages. The next-step hint tells the User that the run was cancelled and to start the full run again.
+- \*.a. The User stops the System (e.g. Ctrl+C) during test generation or test running, during the final writes of the analysis, or a second time after stopping the analysis (2.b); the stage that runs, or the next one, ends with the `CANCELLED` error as in its use case, keeps the output collected so far and the Manifest records it as `PARTIAL`. System does not run the next stages. The next-step hint tells the User that the run was cancelled and to start the full run again. A Ctrl+C during the final writes of test running has no effect (see [Controller](../architecture.md#controller)).
+- \*.b. The Session directory cannot be created, written or cleaned of the files of an earlier run; the stage ends with the `SESSION_DIRECTORY_ERROR` error as in its use case, and the Manifest, if it can be written, records it as `FAILED`. System goes on as in 2.a, 3.a or 4.c.
+- \*.c. The System fails unexpectedly; the stage ends with the `INTERNAL_ERROR` error as in its use case, and the Manifest, if the Session directory is known and exists, records it as `FAILED`. System goes on as in 2.a, 3.a or 4.c. A failure while the System reads its options or makes the next-step hint writes no hint; the Manifest keeps the entries of the stages that ran.
 
 ## Postconditions
 
 1. A Session directory, which follow the Back-end API, and a Manifest with the status of each stage that ran and the next-step hint. No output of an earlier run remains in it (R33).
-2. The System ends with exit code `0` if no stage ended as `FAILED`, was cancelled or crashed in test running, with `130` if a stage was cancelled (`CANCELLED`), and with `1` if a stage ended as `FAILED`, the test running crashed (`TEST_RUN_CRASHED`) or the configuration was invalid (configuration errors write no Manifest).
+2. The System ends with the exit code of the last stage that ran: `130` if it was cancelled (`CANCELLED`), `1` if it ended as `FAILED` or the test running crashed (`TEST_RUN_CRASHED`), and `0` otherwise. An invalid configuration ends with `1` and writes no Manifest.
