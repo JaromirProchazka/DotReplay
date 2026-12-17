@@ -4,12 +4,17 @@ This document collects the project-level documentation of DotReplay: why the pro
 
 ## Contents
 
-1. [Vision](#vision)
-2. [List of Terms](#list-of-terms)
-3. [Debugging workflow](#debugging-workflow)
-4. [Requirements](#requirements)
-5. [Risks](#risks)
-6. [Evaluation](#evaluation)
+- [DotReplay Documentation](#dotreplay-documentation)
+  - [Contents](#contents)
+  - [Vision](#vision)
+  - [List of Terms](#list-of-terms)
+  - [Debugging workflow](#debugging-workflow)
+    - [Step-by-step description](#step-by-step-description)
+  - [Requirements](#requirements)
+    - [Lexicon](#lexicon)
+  - [Risks](#risks)
+  - [Evaluation](#evaluation)
+    - [Evaluation on concurrent applications](#evaluation-on-concurrent-applications)
 
 ## Vision
 
@@ -37,7 +42,7 @@ Developers can thus spend more time on understanding errors, updating source cod
   - 16 GB of RAM
   - 4 GB of graphics RAM
   - Windows
-- **Session directory**: A directory produced by the System, containing its results. These results follow the Back-end API. It is the contract's run directory, marked by the `run.json` file.
+- **Session directory**: A directory produced by the System, containing its results. These results follow the Back-end API. It is the contract's run directory, marked by the `run.json` file, or by the `request.json` of a `record` command that ended early.
 - **Stage**: A System module implementing one part of the Debugging workflow (analysis, test generation, test running).
 - **Strategy**: Swappable, potentially custom, code loaded and run by the analysis stage (in the future, potentially also by other stages).
 - **Finding**: A concurrency error (a deadlock or a data race) reported by a concurrency Strategy. Findings are stored in the Analysis output file, under the `findings` key, and refer to the recorded calls and threads.
@@ -46,11 +51,13 @@ Developers can thus spend more time on understanding errors, updating source cod
 - **List of selected tests**: A list of tests from a Test suite to run in the test running stage.
 - **Manifest**: A small JSON status file, `manifest.json`, that the controller writes after every stage. It works as the stage's receipt and marks the stage output with one of these statuses:
   - `COMPLETE`: the output is whole. It may still contain value markers (`UNSUPPORTED`, `TRUNCATED`), which are limitations of the System.
-  - `PARTIAL`: the output is usable but incomplete (the `maxCalls` or `maxArgumentCombinations` limit was reached, a fault removed or terminated a test, or a crash, a timeout or the User's cancellation stopped the stage). The output collected so far is kept, even if it is empty.
-  - `FAILED`: the stage ended with an error and kept no output.
+  - `PARTIAL`: the output is usable but incomplete (the `maxCalls` or `maxArgumentCombinations` limit was reached, a fault removed a test or ended it early, or a crash, a timeout or the User's cancellation stopped the stage). The output collected so far is kept, even if it is empty.
+  - `FAILED`: the stage ended with an error and kept no output. Where the contract requires, the failure itself is written, e.g. `run.json` with status `failed`, or an `error` result for each test that did not build.
 
   After a full run, the Manifest also holds the next-step hint: a message telling the User their next action (R6).
 - **Run configuration**: A configuration file specifying the System's runtime properties.
+- **Record request**: The contract's `request.json`: what a front end asks the `record` command to record. It names the Target methods and the values to capture, and holds a Run configuration in its `dotnet` part. The System copies it into the Session directory.
+- **Target description**: The answer of the `describe-target` command when a Target method can be recorded at a line of a C# source file: its signature, a short name, where its declaration starts, the values that can be captured for it and, if any, the proposed `dotnet` options. Otherwise the command answers with the contract's error document, which says why. A front end uses it so that the User can choose Target methods in the source editor.
 
 <!-- - ****: -->
 
@@ -126,7 +133,7 @@ Some parts of this workflow are reserved for the developer's intervention, like 
 | R24. The analysis stage supports multiple swappable Strategies, including custom ones (concurrency Strategies can be swapped in at this point). Every Strategy writes the collected values in the common format. | Should | System | Non-functional | Normal | R3 | |
 | R25. The User can select and configure built-in or custom analysis Strategies in the Run configuration. | Should | User | Functional | Normal | R2, R24 | |
 | R26. Every failure ends with a documented error code and message; values that cannot be captured are marked `UNSUPPORTED`; incomplete outputs are marked as `PARTIAL`. | Should | System | Non-functional | Expected | | |
-| R27. Target executions and test runs have configurable timeouts, so a hanging target (e.g. a deadlock) ends with `TIMEOUT`, and a hanging test with `TEST_TIMEOUT`, instead of blocking. | Could | System | Non-functional | Expected | R3, R5 | |
+| R27. Target executions and test runs have configurable timeouts, so a hanging target (e.g. a deadlock) ends with TIMEOUT, and a hanging test with TEST_TIMEOUT, instead of blocking. | Could | System | Non-functional | Expected | R3, R5 | For longrunning apps, the target app timeout is set by user to some large number. |
 | R28. The data contract is versioned, and every stage output is published atomically with a Manifest containing its status. | Should | System | Non-functional | Expected | R9 | |
 | R29. Captured values are bounded by configurable limits (depth, collection size, string length); values exceeding them are marked `TRUNCATED`. | Could | System | Non-functional | Normal | R13, R14 | |
 | R30. The test generation stage accepts collected values together with concurrency information (e.g. thread IDs, per-thread call order). | Should | System | Functional | Normal | R4, R7, R24 | The exact concurrency information is not yet decided; thread IDs are the first candidate. |
