@@ -33,7 +33,7 @@ Errors and faults tell the User that something in their configuration or Target 
 | `INVALID_JSON` | The Run configuration file, or the Record request of the `record` command, is not valid JSON, is not a JSON object, or has an unknown key or a value of the wrong JSON type; or the Record request lacks a key that the contract requires, has no target, or has a `schemaVersion` other than 1. In a Record request, only the keys of its `dotnet` part are checked for unknown keys. For `describe-target`, also: the front end's recording configuration file is not valid JSON or not a JSON object, its `configurations` is not an array of objects, or the named configuration's `dotnet` part is not an object, or its `source` or `assembly` is not a string; other keys are not checked. | not written | [analysis.md](use-cases/analysis.md) 1.a.a, [pipeline_run.md](use-cases/pipeline_run.md) 1.a.a, 1.c.a, [target_description.md](use-cases/target_description.md) 1.b |
 | `MISSING_REQUIRED_FIELDS` | A Run configuration file or a Record request was given, and a required option is given neither in it nor on the command line. The message lists all of them. | not written | [analysis.md](use-cases/analysis.md) 1.a.a, [pipeline_run.md](use-cases/pipeline_run.md) 1.a.a, 1.c.a, R17 |
 | `MISSING_TARGET_APPLICATION` | The Target application does not exist, cannot be read or is not a .NET assembly. | `FAILED` | [analysis.md](use-cases/analysis.md) 2.a, R17 |
-| `MISSING_TARGET_METHODS` | Some Target methods or fields are not present in the Target application, or a field cannot be read by any Target method. The message lists all of them. | `FAILED` | [analysis.md](use-cases/analysis.md) 3.a, R16 |
+| `MISSING_TARGET_METHODS` | Some Target methods or fields are not present in the Target application, a Target method cannot be targeted or its signature matches several methods, or a field cannot be read by any Target method. The message lists all of them. | `FAILED` | [analysis.md](use-cases/analysis.md) 3.a, R16 |
 | `INVALID_STRATEGY` | The selected Strategy cannot be loaded or is invalid. | `FAILED` | [analysis.md](use-cases/analysis.md) 4.a, R25 |
 | `INSTRUMENTATION_FAILED` | The Target application cannot be instrumented or run: weaving or copying it failed, its process could not start, its recording could not be read, or the recorder did not load in it, e.g. because the .NET host failed before the recorder loads (a library with no entry point, a missing runtime or a wrong platform). The message gives the cause: the text of the exception that caused the failure, or the exit code when the recorder did not load. `run.json` has status `failed` with the error. | `FAILED` | [analysis.md](use-cases/analysis.md) 5.d |
 | `STRATEGY_FAILED` | The Strategy failed while it was running, other than by an instrumentation failure. `run.json` has status `failed` with the error. | `FAILED` | [analysis.md](use-cases/analysis.md) 5.e, R24 |
@@ -47,7 +47,7 @@ Every error of test generation except `INVALID_ARGUMENTS`, which writes nothing,
 | Code | Meaning | Manifest status | Source |
 | --- | --- | --- | --- |
 | `MISSING_ANALYSIS_OUTPUT` | The analysis output file, `run.json`, or the backend-private `.dotreplay/target.json` that the analysis stage writes with them, does not exist. | `FAILED` | [test_generation.md](use-cases/test_generation.md) 1.a |
-| `INVALID_ANALYSIS_OUTPUT` | The analysis output file, `run.json` or `.dotreplay/target.json` is invalid, or the Target application named in `.dotreplay/target.json` or a Target method named in `run.json` no longer exists, or the Manifest records the analysis stage as `FAILED`. | `FAILED` | [test_generation.md](use-cases/test_generation.md) 1.b |
+| `INVALID_ANALYSIS_OUTPUT` | The analysis output file, `run.json` or `.dotreplay/target.json` is invalid, or the Target application named in `.dotreplay/target.json` or a Target method named in `run.json` no longer exists or its signature now matches several methods, or the Manifest records the analysis stage as `FAILED`. | `FAILED` | [test_generation.md](use-cases/test_generation.md) 1.b |
 
 ### Test running
 
@@ -68,7 +68,7 @@ When no Target method can be recorded at the line, the `describe-target` command
 | Code | Contract kind | Meaning | Source |
 | --- | --- | --- | --- |
 | `NO_TARGET_METHOD` | `noTarget` | The line is not inside a method. | [target_description.md](use-cases/target_description.md) 2.a |
-| `UNSUPPORTED_TARGET_METHOD` | `unsupported` | The method at the line cannot be targeted, e.g. a constructor, a property or one of its accessors, or a method with a pointer parameter, or the line is in a lambda or anonymous method whose nearest enclosing member is a field or property initializer. The message says why. | [target_description.md](use-cases/target_description.md) 2.b, R16 |
+| `UNSUPPORTED_TARGET_METHOD` | `unsupported` | The method at the line cannot be targeted, e.g. a constructor, a property or one of its accessors, or a method whose parameter or return types are or contain a pointer or function pointer, or the line is in a lambda or anonymous method whose nearest enclosing member is a field or property initializer. The message says why. | [target_description.md](use-cases/target_description.md) 2.b, R16 |
 | `UNRESOLVED_TYPE` | `unresolved` | A type of the method's signature, or of a value that can be captured, cannot be resolved from the source folder, the .NET 8 reference assemblies and, if the configuration gives `assembly`, the built Target application. The message names the type and says to build the Target application and set `assembly`, or to set `source`, and that types of the ASP.NET Core and Windows Desktop shared frameworks cannot be resolved. | [target_description.md](use-cases/target_description.md) 3.a, R16 |
 
 ## Faults
@@ -84,6 +84,6 @@ When no Target method can be recorded at the line, the `describe-target` command
 | Marker | Contract kind | Stage | Meaning | Source |
 | --- | --- | --- | --- | --- |
 | `UNSUPPORTED` | `skipped` | Analysis | The value cannot be captured, e.g. an unsupported object, a `ref` parameter or a `Span<T>`. | [analysis.md](use-cases/analysis.md) 5.a, R26 |
-| `TRUNCATED` | `truncated` | Analysis | The value exceeds a configured limit (depth, collection size, string length, values per snapshot). | R29 |
+| `TRUNCATED` | `truncated` | Analysis | The value exceeds a configured limit: depth, string length or values per snapshot. An array or collection with more elements than its limit is not marked: it keeps its first elements and its real `length`, as the contract specifies. | [analysis.md](use-cases/analysis.md) 5.a, R29 |
 
 In `trace.json`, a marked value is written as a value of the matching contract `kind`.

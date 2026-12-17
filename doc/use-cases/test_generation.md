@@ -14,7 +14,7 @@
 ## Alternative Flows
 
 - 1.a. The analysis output file, `run.json` or `.dotreplay/target.json` does not exist; System terminates with the `MISSING_ANALYSIS_OUTPUT` error and an error message. `run.json`, if it can be read, gets status `failed` with the error.
-- 1.b. The analysis output file, `run.json` or `.dotreplay/target.json` is invalid, the Target application or a Target method they name no longer exists, or the Manifest records the analysis stage as `FAILED`; System terminates with the `INVALID_ANALYSIS_OUTPUT` error and an error message. `run.json`, if it can be read, gets status `failed` with the error.
+- 1.b. The analysis output file, `run.json` or `.dotreplay/target.json` is invalid, the Target application or a Target method they name no longer exists, a Target method's signature now matches several methods, or the Manifest records the analysis stage as `FAILED`; System terminates with the `INVALID_ANALYSIS_OUTPUT` error and an error message. `run.json`, if it can be read, gets status `failed` with the error.
 - 1.c. The command-line options are invalid (an unknown option, a missing value, a missing required option, a value of the wrong form or an unknown test generator); System terminates with the `INVALID_ARGUMENTS` error and an error message. Nothing in the Session directory is written or removed, not even the Manifest.
 - 2.a. System reaches the `maxArgumentCombinations` limit; the output is still valid for test running, but the Manifest records it as `PARTIAL`.
 - 2.b. The analysis output file holds no calls; System generates an empty Test suite. The output stays `COMPLETE`.
