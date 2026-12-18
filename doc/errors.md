@@ -3,7 +3,7 @@
 This file documents every error, fault and value marker defined in the documentation, split by stage, and those of the `describe-target` command (R26):
 
 - **Errors** end the stage with the error code and an error message on the standard error output.
-  - Configuration errors (`INVALID_ARGUMENTS`, `INVALID_JSON`, `MISSING_REQUIRED_FIELDS`) are found before any stage starts, so the System writes and removes nothing in the Session directory, not even the Manifest. The one exception is `INVALID_ARGUMENTS` of `run-tests`, which the contract requires to be written to `results.json` (see [Test running](#test-running)).
+  - Configuration errors (`INVALID_ARGUMENTS`, `INVALID_JSON`, `MISSING_REQUIRED_FIELDS`) are found before any stage starts, so the System writes and removes nothing in the Session directory, not even the Manifest. The one exception is `INVALID_ARGUMENTS` of `run-tests`, which the contract requires to be written to `results.json`, and which the Manifest then records as `FAILED` (see [Test running](#test-running)).
   - Any other error that ends the stage without output is recorded in the Manifest as `FAILED`. Where the contract requires, the stage still writes the failure itself, e.g. `run.json` with status `failed`, or an `error` result for each test that did not build (`TEST_BUILD_FAILED`).
   - A Manifest that cannot be written, or cleaned before a stage, is only a warning, not `SESSION_DIRECTORY_ERROR`: the stage's output stands, and the exit code stays the stage's (see [Controller](architecture.md#controller)).
   - An error that ends the stage while it collects output (a crash, a timeout or a cancellation) keeps the output collected so far, even if it is empty, and the Manifest records it as `PARTIAL`.
