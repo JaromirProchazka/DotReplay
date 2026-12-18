@@ -17,7 +17,7 @@ DotReplay is a modular monolith: one CLI program built from modules with explici
 - **Model.** The Session directory, which is the file part of the Back-end API.
 - **Shared modules.** They are not stages, so using them does not break R23.
   - `Core`: the data formats of the Session directory (models of its files, value model, readers and writers), the stage interface, i.e. the common types the stages exchange with the controller, with its error codes, the interfaces of `Instrumentation` with their types, the models of the output of `describe-target`, `MethodSignature` and `TypeName`, and the Strategy API, versioned by the major version of the `Core` assembly. It is used by all modules.
-  - `Instrumentation`: the Mono.Cecil weaver, the Recorder, a process runner with timeouts, and `TargetDescriber`, which reads the source with Roslyn for `describe-target`. Only the `Cli`, the composition root, references it (see [Structure](#structure)). The `Cli` passes it on through `Core` interfaces: to the Analysis stage, and through it to the Strategy, as `IInstrumentation`; to the Running stage only its process runner, as `IProcessRunner`, because the contract's `run-tests` must not need the instrumentation used for recording. For `describe-target`, the `Cli` uses only its `TargetDescriber`, as `ITargetDescriber`, which needs neither the weaver nor the Recorder, as the contract requires.
+  - `Instrumentation`: the Mono.Cecil weaver, the Recorder, a process runner with timeouts, and `TargetDescriber`, which reads the source with Roslyn for `describe-target`. Only the `Cli`, the composition root, references it (see [Structure](#structure)). The `Cli` passes it on through `Core` interfaces: to the analysis stage, and through it to the Strategy, as `IInstrumentation`; to the test running stage only its process runner, as `IProcessRunner`, because the contract's `run-tests` must not need the instrumentation used for recording. For `describe-target`, the `Cli` uses only its `TargetDescriber`, as `ITargetDescriber`, which needs neither the weaver nor the Recorder, as the contract requires.
 
 The analysis stage runs exactly one Strategy per run (R24, R25). A command-line flag or the Run configuration selects it:
 
@@ -75,13 +75,13 @@ The System is a modular monolith with a dispatching controller. The controller, 
 
 `Cli` depends on `Instrumentation` only as the composition root: it constructs one `TargetProcessRunner` and, when the analysis runs, one `InstrumentationService` on top of it, and passes them to the stages as `IProcessRunner` and `IInstrumentation` of `Core` (see [Controller](#controller)). For `describe-target`, it constructs a `TargetDescriber` and calls it as `ITargetDescriber` of `Core`. The analysis stage passes its `IInstrumentation` on to the Strategy in `AnalysisContext`. So no stage and no Strategy references `Instrumentation`, and all of them use the same instances.
 
-The **test generation stage has swappable test generators**. They are built into the Generation module behind one interface. The Run configuration or a command-line flag selects one generator per run, as it selects the Strategy in analysis. The default generator is Exhaustive combinatorial testing (R31, could R32). The temporal trace-based and LLM-based generators of the Java Auto-debugger can be added as future work. A concurrency generator produces tests from the findings of the concurrency Strategies (R8, R30, O1). It runs in addition to the selected generator whenever the analysis output contains findings. The contract lists each call in the `callIndices` of at most one test, so the test of a Finding lists the calls of that Finding, and the tests of the selected generator leave those calls out; a test left with no calls has `callIndices: []`. Unlike Strategies, generators are not loaded from user assemblies: the result of every Strategy is written in the common format (R24), so the built-in generators can read the output of any Strategy, including a custom one.
+The **test generation stage has swappable test generators**. They are built into the Generation module behind one interface. The Run configuration or a command-line flag selects one generator per run, as it selects the Strategy in analysis. The default generator is Exhaustive combinatorial testing (R31, could R32). The temporal trace-based and LLM-based generators of the Java Auto-debugger can be added as future work. A concurrency generator produces tests from the Findings of the concurrency Strategies (R8, R30, O1). It runs in addition to the selected generator whenever the Analysis output file contains Findings. The contract lists each call in the `callIndices` of at most one test, so the test of a Finding lists the calls of that Finding, and the tests of the selected generator leave those calls out; a test left with no calls has `callIndices: []`. Unlike Strategies, generators are not loaded from user assemblies: the result of every Strategy is written in the common format (R24), so the built-in generators can read the output of any Strategy, including a custom one.
 
 ### Swappable strategies
 
 The default **record Strategy** simply records the calls of the Target methods, as the Java Auto-debugger does. It runs the instrumented Target application once and does not steer it, unlike the interleaving and fuzzing Strategies; the effects of the instrumentation itself are listed in the [Instrumentation](#limitations-and-open-points-4) limitations. For every call of a Target method, it records the arguments and the fields bound to that Target method at the entry and at the exit, together with the outcome of the call.
 
-A **sharpdetect Strategy** uses SharpDetect for testing concurrent applications in O1, as a swappable built-in Strategy. SharpDetect itself captures only primitive values and object IDs, not complex values, so it is used only for concurrent applications. In the M1 experiment, SharpDetect found a deadlock and a data race. Its findings, joined with the values recorded by the Mono.Cecil recorder, were enough to generate one test per bug. Each test fails on the buggy code and passes on the fixed code. This holds under the following conditions:
+A **sharpdetect Strategy** uses SharpDetect for testing concurrent applications in O1, as a swappable built-in Strategy. SharpDetect itself captures only primitive values and object IDs, not complex values, so it is used only for concurrent applications. In the M1 experiment, SharpDetect found a deadlock and a data race. Its Findings, joined with the values recorded by the Mono.Cecil recorder, were enough to generate one test per bug. Each test fails on the buggy code and passes on the fixed code. This holds under the following conditions:
 
 - SharpDetect reports only where a bug is, so the argument values must come from the Recorder.
 - The Recorder must not synchronize threads: a lock adds an ordering between the threads that can hide data races from SharpDetect. The Recorder therefore takes no lock of its own (see [Recorder runtime](#recorder-runtime)), but BCL code that it calls, e.g. to enumerate a `ConcurrentBag<T>`, may; this is to be verified in O1 (the [Instrumentation](#limitations-and-open-points-4) open point "BCL code inside the Recorder").
@@ -93,7 +93,7 @@ A **sharpdetect Strategy** uses SharpDetect for testing concurrent applications 
 
 The controller calls each stage in two steps:
 
-1. **Validate.** The stage checks its input: for analysis, the request that the controller builds from the command-line options and the Run configuration, or from the Record request; for generation and running, the outputs of the earlier step, read from the model through `Core`. If the input is invalid or missing, the stage writes the failure where the contract requires it (the analysis and test generation stages set the status of `run.json` to `failed`, and the test running stage writes the top-level `error` of `results.json`) and reports a documented error code (see [errors.md](errors.md)). Nothing else is run.
+1. **Validate.** The stage checks its input: for analysis, the request that the controller builds from the command-line options and the Run configuration, or from the Record request; for test generation and test running, the outputs of the earlier step, read from the model through `Core`. If the input is invalid or missing, the stage writes the failure where the contract requires it (the analysis and test generation stages set the status of `run.json` to `failed`, and the test running stage writes the top-level `error` of `results.json`) and reports a documented error code (see [errors.md](errors.md)). Nothing else is run.
 2. **Run.** The stage does its job and writes its result back to the model through `Core`. The controller then writes the Manifest, which marks the output as `COMPLETE`, `PARTIAL` or `FAILED`.
 
 Test generation and test running also have `Fail`, which writes a failure as `Validate` does: the controller passes it an `INTERNAL_ERROR` in the Cli or one that escapes from the stage, and test running's `Fail` also `INVALID_ARGUMENTS` of `run-tests`. The analysis stage has none, so for it only the Manifest is written (see [Controller](#controller)).
@@ -116,24 +116,24 @@ In the Components diagrams of the sections below, an arrow labelled with an inte
 
 The interaction with this stage is described in the `doc/use-cases/analysis.md` use-case.
 
-> **NOTE:** This section specifies how the stage is built. It covers R1–R3, R7, R10, R13, R16–R18, R21, R23–R29 and R33. The design follows the two M1 experiments in [`demo/feasibility_experiment_mono_cecil/`](../demo/feasibility_experiment_mono_cecil) and [`demo/feasibility_experiment_sharpdetect/`](../demo/feasibility_experiment_sharpdetect), and fixes the gaps they left open: a call that throws, a crash or a timeout that loses the recording, a Recorder lock that hides data races, the `deps.json` of the Target application, and generic, `async` and iterator Target methods (see [Instrumentation](#instrumentation)).
+> **NOTE:** This section specifies how the stage is built. It covers R1–R3, R7, R10, R12 (in part), R13, R16–R18, R21, R23–R29 and R33. The design follows the two M1 experiments in [`demo/feasibility_experiment_mono_cecil/`](../demo/feasibility_experiment_mono_cecil) and [`demo/feasibility_experiment_sharpdetect/`](../demo/feasibility_experiment_sharpdetect), and fixes the gaps they left open: a call that throws, a crash or a timeout that loses the recording, a Recorder lock that hides data races, the `deps.json` of the Target application, and generic, `async` and iterator Target methods (see [Instrumentation](#instrumentation)).
 
 #### Inputs
 
-Every option can be given on the command line or as a key of the Run configuration file. Options on the command line override the file. The `record` command takes them from its Record request instead: the Target methods and fields from its `targets`, the other options from its `dotnet` part (see [Controller](#controller)). The keys are new for the real System. The mock follows the Java Auto-debugger CLI, which allows only one method.
+Every option can be given on the command line or as a key of the Run configuration. Options on the command line override the file. The `record` command takes them from its Record request instead: the Target methods and fields from its `targets`, the other options from its `dotnet` part (see [Controller](#controller)). The keys are new for the real System. The mock follows the Java Auto-debugger CLI, which allows only one method.
 
 | Option | Run configuration key | Meaning | Default |
 | --- | --- | --- | --- |
 | `--assembly` | `assembly` | The Target application: its main `.dll`. Required. | |
 | `--method` (repeatable) | `methods` | Target methods, e.g. `Com.Example.Calculator.Add(int,int)`, written as described below. At least one is required. | |
-| `--fields` | `fields` | Target variables as full names, e.g. `Com.Example.Account.balance`, separated by commas outside `<>`. | none |
+| `--fields` | `fields` | The fields to record, the variables of R1, as full names, e.g. `Com.Example.Account.balance`, separated by commas outside `<>`. | none |
 | `--args` | `args` | The application arguments. They are passed to the process as an argument list and never written to a file (R18), except in the `request.json` of the `record` command (see the [Controller](#limitations-and-open-points-3) limitations). | none |
 | `--source` | `source` | The source folder of the Target application. The analysis stage only passes it on, for the source references in tests (R12). | none |
 | `--output-dir` | `outputDir` | The Session directory. Required. It must not be the folder of `--assembly` or lie inside it. It is not checked to be a Session directory: the analysis removes every file DotReplay owns there (see [Modules](#modules)) and writes `run.json` there, and the controller the Manifest, also when validation fails, e.g. after a typo in `--assembly`. So it removes the User's edits in `tests/`, or the `*Test.cs` files of a folder `tests/` that is not DotReplay's. It must lie outside any repository and any SDK-style project folder, the Target application's included: an SDK-style project around it compiles `tests/*.cs`, and some build files of a repository around it still apply to the generated test project (see [Limitations and open points](#limitations-and-open-points-1) of Test Generation). This is not checked. | |
 | `--strategy` | `strategy` | A built-in Strategy name, or in the file an object `{ "assembly": …, "type": …, "options": {…} }` (R25). | `record` |
 | `--strategy-assembly` | `strategy.assembly` | The `.dll` of a custom Strategy. `--strategy` then names its type, if the assembly holds more than one. | |
 | `--strategy-option key=value` (repeatable) | `strategy.options` | Options handed to the Strategy's `Validate`. | none |
-| `--timeout` | `timeoutSeconds` | The longest time the Target application may run (R27). For long running applications, it needs to be set to some larger constant by the user. | 600 s |
+| `--timeout` | `timeoutSeconds` | The longest time the Target application may run (R27). For long running applications, it needs to be set to some larger constant by the User. | 600 s |
 | `--max-depth` | `maxDepth` | The deepest nesting of a captured value (R29). | 32 |
 | `--max-elements` | `maxElements` | The most elements recorded of one array or collection; a longer one keeps its first elements and gets its real `length` (R29). | 100 |
 | `--max-string-length` | `maxStringLength` | The longest string recorded, in characters; a longer one is written as `truncated` as a whole (R29). | 1000 |
@@ -158,7 +158,7 @@ The Java CLI options `--parameters`, `--static-method` and `--void-method` are d
 - A constant (`const`) has no storage, so it is never bound.
 - A field whose type is or contains a pointer or function pointer, i.e. one whose type name shows one, e.g. `int*[]`, is never bound, because its value can be neither recorded nor rebuilt.
 
-A field that is bound to no Target method is reported with `MISSING_TARGET_METHODS`, and the message says why. Fields are part of the Target methods term ("methods and variables").
+A field that is bound to no Target method is reported with `MISSING_TARGET_METHODS`, and the message says why. The fields are the variables of R1 (see Target method in the [List of Terms](documentation.md#list-of-terms)).
 
 #### Components
 
@@ -362,8 +362,8 @@ classDiagram
 | `AnalysisStage` | Analysis | Validates the request in the order of the use case, removes the files of an earlier run, or, when the request has a `RecordRequest` (the `record` command), empties the Session directory and writes `request.json` (R33, see [Modules](#modules)), writes `.dotreplay/target.json`, runs the Strategy, maps `RunEnd` and `CallLimitReached` to the stage status, or reports `CANCELLED` when the User cancelled before its final writes, and writes `trace.json` and `run.json`, also the failed `run.json` of an error. At the end of `Run`, also after an error, it removes the working folders of [Instrumentation](#instrumentation), `.dotreplay/instrumented/` and `.dotreplay/recording/`, with `TryRemoveFolder`; one that cannot be removed is a warning (R33). |
 | `StrategyLoader` | Analysis | Returns a validated Strategy. Built-in catalog: `record`. `sharpdetect`, `interleaving` and `fuzzing` are named for O1; until they exist, selecting them gives `INVALID_STRATEGY` ("not available"). A custom Strategy is loaded in its own `AssemblyLoadContext` with an `AssemblyDependencyResolver`, which shares `Core` with the host, so that `IAnalysisStrategy` is the same type on both sides. Before it loads any type, it reads which `Core` version the assembly references. `INVALID_STRATEGY` when the file is missing, the load fails, the assembly references a `Core` of another major version (the message names both versions), the assembly does not hold exactly one matching implementation, or `Validate` throws. A Strategy built against a newer minor version of `Core` is not rejected by this check; it can fail to load, or fail when it uses a member that the host's `Core` lacks. No default Strategy is loaded instead (flow 4.a). |
 | `RecordStrategy` | Analysis | The default Strategy: instrument once, run once, read the recording. `TraceMode` is `naive`. `CallLimitReached` is that of the `Recording`. |
-| `TraceBuilder` | Analysis | Pure. Takes each call's end from its `Ends`, which `RecordingReader` matched to the `enter` by call id, not by thread, because an `async` call can end on another thread. When a call ends more than once, e.g. an iterator enumerated twice, keeps the end with the earliest timestamp. Sorts the calls by start timestamp, then log id, then per-thread number, and numbers them as `callIndex`. Numbers the threads that started a call in the order of their first call. Copies a call's type arguments to `typeArguments`. Adds the declared type to a top-level `null`. Writes `skipped` for a `captureId` that has no value. Leaves out `exit` and `outcome` when the Strategy's `Recorded` says so. Translates the references in findings to `callIndex` and `threadId`. |
-| `RunSummaryBuilder` | Analysis | Pure. Builds `run.json`: `schemaVersion`, `language` (`dotnet`), `targets[]`, `typeNames`, `traceMode`, `recorded`, `counts.calls`, `status`, `error` and `createdAt`, the time the analysis stage started. `targets[]` lists every requested Target method with its signature as the User wrote it, also when validation failed; a method that was not resolved has `captured: []`. `traceMode` and `recorded` come from the Strategy, and are left out, like `counts`, when there is no Strategy or no trace. |
+| `TraceBuilder` | Analysis | Pure. Takes each call's end from its `Ends`, which `RecordingReader` matched to the `enter` by call id, not by thread, because an `async` call can end on another thread. When a call ends more than once, e.g. an iterator enumerated twice, keeps the end with the earliest timestamp. Sorts the calls by start timestamp, then log id, then per-thread number, and numbers them as `callIndex`. Numbers the threads that started a call in the order of their first call. Copies a call's type arguments to `typeArguments`. Adds the declared type to a top-level `null`. Writes `skipped` for a `captureId` that has no value. Leaves out `exit` and `outcome` when the Strategy's `Recorded` says so. Translates the references in Findings to `callIndex` and `threadId`. |
+| `RunSummaryBuilder` | Analysis | Pure. Builds `run.json`: `schemaVersion`, `language` (`dotnet`), `targets[]`, `typeNames`, `traceMode`, `recorded`, `counts.calls`, `status`, `error` and `createdAt`, the time the analysis stage started. `targets[]` lists every requested Target method with its signature as the User wrote it, also when validation failed; a method that was not resolved has `captured: []`. `traceMode` and `recorded` come from the Strategy, and are left out, like `counts`, when there is no Strategy or no `trace.json`. |
 
 The classes of `Instrumentation` and of the Recorder are specified under [Instrumentation](#instrumentation).
 
@@ -393,7 +393,7 @@ Type names in `run.json` and `trace.json`, whether read with Mono.Cecil or by re
 - A run that recorded no calls has an empty `calls` array. It is valid, and test generation makes an empty Test suite from it.
 - `threads[]` is always written by `record` and lists the threads that started a call: `nativeId` is the managed thread id as text, and `name` is the thread's name at its first call. Managed thread ids are reused, so two threads can have the same `nativeId`, but never the same `threadId`. Every call has `thread`: the thread that entered it.
 - `typeArguments`: an optional object on calls of generic methods and of methods of generic types, e.g. `{ "type": [{ "name": "T", "type": "System.Int32" }], "method": [{ "name": "U", "type": "System.String" }] }`. `type` lists the type arguments of the method's declaring type, those of its outer types first, and `method` lists those of the method. Both are in the order of the generic parameters in the metadata, so two type parameters with the same name do not clash. The tests need it to repeat the call. `captured.type` stays the declared type (`T`). The key is a DotReplay addition, which readers of contract v1 ignore.
-- `findings` (O1, concurrency Strategies only): a list of findings of kind `deadlock` or `dataRace`, as designed in the SharpDetect experiment, except that each finding carries its own `detector` label, which the experiment wrote once at the top level. They refer to `threadId` and `callIndex`. The key is a DotReplay addition, which contract v1 allows, and the only one for findings. If the contract later adds its own `findings` key, DotReplay has to follow it.
+- `findings` (O1, concurrency Strategies only): a list of Findings of kind `deadlock` or `dataRace`, as designed in the SharpDetect experiment, except that each Finding carries its own `detector` label, which the experiment wrote once at the top level. They refer to `threadId` and `callIndex`. The key is a DotReplay addition, which contract v1 allows, and the only one for Findings. If the contract later adds its own `findings` key, DotReplay has to follow it.
 
 `request.json`, only when the `record` command started the stage: the Record request as it was read, `dotnet.args` included (see the [Controller](#limitations-and-open-points-3) limitation "Application arguments in `request.json`").
 
@@ -488,7 +488,7 @@ flowchart LR
   STAGE --> RES
   CAT --> EXH
   STAGE -. "runs the selected one" .-> EXH
-  STAGE -. "runs it on findings (O1)" .-> CONC
+  STAGE -. "runs it on Findings (O1)" .-> CONC
   STAGE --> CODE
   STAGE --> CHK
   STAGE --> PROJ
@@ -503,7 +503,7 @@ flowchart LR
   GEN --> CORE
 ```
 
-Generation references only `Core` and Roslyn (`Microsoft.CodeAnalysis.CSharp`), not `Instrumentation`. Roslyn reads the Target application's metadata, and the compile check needs Roslyn anyway. The test generators are built in (see [Structure](#structure)), so `ITestGenerator` lives in Generation, not in `Core`. They are swappable. `TestGenerators` lists the ones that can be selected: the `Cli` checks the selected name against it before any stage starts, and passes its generators to `GenerationStage`, which runs the selected one. The concurrency generator is not selected: it runs in addition whenever `trace.json` has findings (O1). As in [Structure](#structure), dotted arrows are run-time choices.
+Generation references only `Core` and Roslyn (`Microsoft.CodeAnalysis.CSharp`), not `Instrumentation`. Roslyn reads the Target application's metadata, and the compile check needs Roslyn anyway. The test generators are built in (see [Structure](#structure)), so `ITestGenerator` lives in Generation, not in `Core`. They are swappable. `TestGenerators` lists the ones that can be selected: the `Cli` checks the selected name against it before any stage starts, and passes its generators to `GenerationStage`, which runs the selected one. The concurrency generator is not selected: it runs in addition whenever `trace.json` has Findings (O1). As in [Structure](#structure), dotted arrows are run-time choices.
 
 #### Flow
 
@@ -528,7 +528,7 @@ sequenceDiagram
   ST-->>CLI: GenerationPlan
   CLI->>ST: Run(plan)
   ST->>SD: remove the outputs of an earlier test generation (R33)
-  Note over ST,G: O1: when trace.json has findings, the concurrency generator runs first
+  Note over ST,G: O1: when trace.json has Findings, the concurrency generator runs first
   loop until the generator ends or the User cancels
     ST->>G: 2. next TestCases
     ST->>ST: TestCodeWriter writes them as a batch of test methods
@@ -654,7 +654,7 @@ All classes are in the Generation module.
 
 | Class | Responsibility |
 | --- | --- |
-| `GenerationStage` | <ul><li>Validates in the order given under Flow.</li><li>Removes the outputs of an earlier test generation (R33).</li><li>`Validate` finds the selected generator: the one whose `Name` is the request's `Generator`. `Run` runs it; in O1, when `trace.json` has findings, it first runs the concurrency generator, whose calls the selected generator leaves out (`ClaimedCalls`).</li><li>Passes their tests in batches through `TestCodeWriter` and `CompileChecker` to `TestProjectWriter`, and writes the outputs.</li><li>Reports `PARTIAL` when the limit left combinations out or a test was removed.</li><li>Writes the failed `run.json` of an error.</li></ul> |
+| `GenerationStage` | <ul><li>Validates in the order given under Flow.</li><li>Removes the outputs of an earlier test generation (R33).</li><li>`Validate` finds the selected generator: the one whose `Name` is the request's `Generator`. `Run` runs it; in O1, when `trace.json` has Findings, it first runs the concurrency generator, whose calls the selected generator leaves out (`ClaimedCalls`).</li><li>Passes their tests in batches through `TestCodeWriter` and `CompileChecker` to `TestProjectWriter`, and writes the outputs.</li><li>Reports `PARTIAL` when the limit left combinations out or a test was removed.</li><li>Writes the failed `run.json` of an error.</li></ul> |
 | `TestGenerators` | Static. The catalog of the selectable test generators, all built in: for now only `exhaustive` (`ExhaustiveGenerator`, the default); others can be added (see [Structure](#structure)). `Names` serves `RequestBuilder`, which reports any other name with `INVALID_ARGUMENTS`, and `Selectable` creates the generators that `StageFactory` passes to `GenerationStage` (see [Controller](#controller)). The concurrency generator is not in it, because it is never selected; how it is created is left to O1. |
 | `AnalysisOutputReader` | Reads `run.json`, then `trace.json` call by call, never the whole file at once. <ul><li>Checks `schemaVersion` 1, `language` `dotnet`, the contract's rules 1, 2, 3 and 9, and `counts.calls` (rule 7). A violation is `INVALID_ANALYSIS_OUTPUT`.</li><li>Replaces a `ref` that points into another captured value of the same snapshot by a copy of that object, so that each value stands alone.</li><li>Groups the calls by Target method and `typeArguments`, and builds one `CombinationSpace` per group from their entry snapshots.</li><li>Keeps `threads` and `findings` for the concurrency generator (R30).</li></ul> |
 | `TargetResolver` | Resolves each Target method of `run.json` with Roslyn, in the assembly named by `.dotreplay/target.json`. It converts the signature with the same rules as `AssemblyInspector` of [Instrumentation](#instrumentation), and a shared test checks that both resolve it alike. It returns a `TestableTarget` with: <ul><li>whether the method is static, and whether the test project can access it;</li><li>its parameter modifiers and its return shape: value, `void`, `Task`/`ValueTask`, iterator or async iterator;</li><li>how to create the receiver: its parameterless constructor, else an uninitialized object; none for an abstract type or an interface;</li><li>each captured field: static, `readonly`, accessible.</li></ul> A missing assembly or Target method, or a signature that now matches several methods, e.g. after a new overload, is `INVALID_ANALYSIS_OUTPUT`, and the User runs the analysis again. |
@@ -766,8 +766,8 @@ This section describes who raises each error and fault of [errors.md](errors.md)
 - **Identity:** two captured values that referred to the same object are rebuilt as two objects. A collection's comparer is not recorded, so the default one is used.
 - **Static state:** captured static fields are set but not restored, and other static state is shared by the tests of one process. How tests are isolated is decided in Test Running.
 - **Enums:** an enum is rebuilt as a cast of its number.
-- **`async void` Target methods** cannot be awaited. Whether a later exception fails the test is to be verified in M2.
-- **Shared frameworks:** the test project uses only `Microsoft.NETCore.App`. Target applications on ASP.NET Core or Windows Desktop are to be verified in M2.
+- **`async void` Target methods** cannot be awaited. Whether a later exception fails the test is to be verified in the M3 activity "Analysis of .NET-specific constructs; list of unsupported ones".
+- **Shared frameworks:** the test project uses only `Microsoft.NETCore.App`. Target applications on ASP.NET Core or Windows Desktop are to be verified in the M3 activity "Analysis of .NET-specific constructs; list of unsupported ones".
 - **NuGet:** building the test project restores the pinned xUnit packages. This needs network access or a local package cache.
 - **Build files above the Session directory:** a `NuGet.config` or `global.json` in a folder above it still applies to the build of the test project, e.g. other package sources or another SDK, and so does a `Directory.Build.rsp` when the User builds `tests/` from the command line (see `--output-dir` under [Analyses](#analyses) Inputs).
 - **References:** the test project and `CompileChecker` reference every `.dll` in the folder of the Target application's assembly. Native DLLs and copies of framework assemblies of other versions among them can break the build or the compile check.
@@ -951,7 +951,7 @@ public abstract record HostOutcome<T>
 }
 ```
 
-`TestRunPlan` can only be created by `Validate`; it holds the run directory, the `TestSuite`, the selected tests, the resolved timeout and whether it was given. The stage uses these `Core` types (see [Core](#core)):
+`TestRunPlan` can only be created by `Validate`; it holds the Session directory, the `TestSuite`, the selected tests, the resolved timeout and whether it was given. The stage uses these `Core` types (see [Core](#core)):
 
 - `SessionDirectory`. It reads `tests.json`, `results.json` and `.dotreplay/test-running.json`, and writes `results.json` and `.dotreplay/test-running.json` atomically.
 - `TestsFile`, and `ResultsFile` with its `TestResult`s and their `TestStatus`.
@@ -1092,7 +1092,7 @@ This section implements the [pipeline_run.md](use-cases/pipeline_run.md) use cas
 
 It also implements steps 1 and 6 of [target_description.md](use-cases/target_description.md), the `describe-target` command, and its exit codes; [Instrumentation](#instrumentation) carries out steps 2 to 5.
 
-> **NOTE:** This section specifies how the `Cli` module is built. It covers R6, R9, R17, R18, R20, R23, R25, R26, R28 and R33. Contract v1 specifies the command lines of `record`, its form of the full run, of `run-tests` and of `describe-target`.
+> **NOTE:** This section specifies how the `Cli` module is built. It covers R1, R2, R6, R9, R17, R18, R20, R23, R25, R26, R28 and R33. Contract v1 specifies the command lines of `record`, its form of the full run, of `run-tests` and of `describe-target`.
 > 
 > In the full run, the design reproduces the Calculator `manifest.json` of the mock in [`demo/mock_dotreplay/`](../demo/mock_dotreplay), with the `nextStep` key added.
 
@@ -1177,7 +1177,7 @@ It also implements steps 1 and 6 of [target_description.md](use-cases/target_des
      
 4. For `record`, the `Controller` checks the Session directory, as above (`INVALID_ARGUMENTS`).
 
-**Sensitive data (R18).** The application arguments live only in memory, in the `TargetApplication` of the `AnalysisRequest`. The Cli never writes them to a file or to the output, and no message contains them. The Run configuration file is only read. The one exception is the `record` command: the analysis writes its Record request as `request.json`, as the contract requires, with the application arguments of its `dotnet.args` (see Limitations). `describe-target` does not read `dotnet.args`.
+**Sensitive data (R18).** The application arguments live only in memory, in the `TargetApplication` of the `AnalysisRequest`. The Cli never writes them to a file or to the output, and no message of DotReplay's own contains them. An exception message of the Target application can: `trace.json` keeps it in the contract's `message` of an outcome, and `TARGET_CRASHED` may carry it (see Limitations). The Run configuration is only read. The `record` command also writes them: the analysis writes its Record request as `request.json`, as the contract requires, with the application arguments of its `dotnet.args` (see Limitations). `describe-target` does not read `dotnet.args`.
 
 #### Components
 
@@ -1237,7 +1237,7 @@ flowchart LR
 
 #### Flow
 
-The numbers are the steps of [pipeline_run.md](use-cases/pipeline_run.md).
+One stage call. Step 1 is that of the stage's use case, or of [pipeline_run.md](use-cases/pipeline_run.md) in a full run.
 
 ```mermaid
 sequenceDiagram
@@ -1272,7 +1272,7 @@ sequenceDiagram
 
 It writes no file and no Manifest, and its standard output holds only the JSON document. Its other errors, the configuration errors included, end with exit code `2`, and `CANCELLED` with `130`, because the contract reserves `1` for the contract's error document (see Output).
 
-The full run:
+The full run, with the steps of [pipeline_run.md](use-cases/pipeline_run.md):
 
 ```mermaid
 sequenceDiagram
@@ -1551,7 +1551,8 @@ All classes are in the `Cli` module.
 | Test running is `FAILED` | fix the problem named by the error code and run `dotreplay run-tests --run-dir <dir>` again, or start a new full run if a Target method changed | 4.c |
 | `counts.tests` is 0 | choose other Target methods, because no Target method was called | 5 |
 | Some tests have status `failed`, `timeout` or `error` | inspect their Argument values, fix the bug and rerun them with `dotreplay run-tests --run-dir <dir> --test <testId>`. The first 10 are listed, with their number | 5, 4.a, 4.b |
-| Otherwise | validate the bug fix, or choose other Target methods and start a new full run if the bug was not reproduced. Skipped tests are counted | 5 |
+| Every test has status `skipped` | read the skip reasons in the test code, because no test ran | 5 |
+| Otherwise: at least one test passed and none failed | validate the bug fix, or choose other Target methods and start a new full run if the bug was not reproduced. Skipped tests are counted | 5 |
 
 **Standard output and error.** Neither is part of the contract, and no client parses them, except the standard output of `describe-target`.
 
@@ -1598,6 +1599,7 @@ This section describes who raises each error of [errors.md](errors.md) in the co
 - **Hint only after a full run:** `analyze`, `generate-tests` and `run-tests` write no hint, so R6 is met only by the full run.
 - **Arguments with spaces:** `--args` is split at whitespace, so such an argument can be given only in the Run configuration.
 - **Application arguments in `request.json` (R18):** the `record` command writes the Record request as it is, as the contract requires, so the application arguments of its `dotnet.args` are written to the Session directory, against R18. The front end already keeps them in its own configuration file.
+- **Application arguments in messages (R18):** an exception message of the Target application, which `trace.json` keeps and `TARGET_CRASHED` may carry, can contain an application argument; DotReplay's own messages never do.
 - **Exit code of `record`:** it is `0` after a `FAILED` test running, e.g. `TEST_BUILD_FAILED`, as rule 8 requires, while `dotreplay [options]` ends with `1`; `results.json` and the next-step hint report the failure. Only `SESSION_DIRECTORY_ERROR`, after which `results.json` may hold no reason, still ends with `1`.
 - **`INTERNAL_ERROR` before the analysis runs:** its cleanup (R33) has not run, so the files of an earlier run stay beside a new Manifest that records only the analysis as `FAILED`, against [pipeline_run.md](use-cases/pipeline_run.md) postcondition 1.
 - **Session directory of an early `INTERNAL_ERROR`:** before the request is built, the Session directory is looked up only on the command line. One given only in the Run configuration gets no Manifest entry.
@@ -1605,7 +1607,7 @@ This section describes who raises each error of [errors.md](errors.md) in the co
 
 ### Instrumentation
 
-> **NOTE:** This section specifies how the `Instrumentation` module is built. It covers the parts of R1–R3, R7, R13, R16–R18, R21, R26, R27 and R29 that `Instrumentation` provides: it resolves the Target methods in the Target application, weaves a copy of the application, runs it with a timeout and reads its recording, and it runs the processes of test running. For the `describe-target` command, it also finds and describes the method at a line of the source ([target_description.md](use-cases/target_description.md), R1, R9, R16). The analysis stage and its Strategy use it through `IInstrumentation`, the test running stage through `IProcessRunner`, and the `Cli` through `ITargetDescriber`, all specified under [Core](#core); only the `Cli` constructs it (see [Structure](#structure)). The design builds on the Mono.Cecil experiment in [`demo/feasibility_experiment_mono_cecil/`](../demo/feasibility_experiment_mono_cecil).
+> **NOTE:** This section specifies how the `Instrumentation` module is built. It covers the parts of R1–R3, R5, R7, R13, R16–R19, R21, R26, R27 and R29 that `Instrumentation` provides: it resolves the Target methods in the Target application, weaves a copy of the application, runs it with a timeout and reads its recording, and it runs the processes of test running. For the `describe-target` command, it also finds and describes the method at a line of the source ([target_description.md](use-cases/target_description.md), R1, R9, R16). The analysis stage and its Strategy use it through `IInstrumentation`, the test running stage through `IProcessRunner`, and the `Cli` through `ITargetDescriber`, all specified under [Core](#core); only the `Cli` constructs it (see [Structure](#structure)). The design builds on the Mono.Cecil experiment in [`demo/feasibility_experiment_mono_cecil/`](../demo/feasibility_experiment_mono_cecil).
 
 `Instrumentation` references `Core`, Mono.Cecil 0.11.6, the version of the experiment, and, for `TargetDescriber` only, Roslyn (`Microsoft.CodeAnalysis.CSharp`, the same version as [Test Generation](#test-generation)). Only `InstrumentationService`, `TargetProcessRunner` and `TargetDescriber` are public. The Recorder, `DotReplay.Recorder.dll`, is a separate assembly that runs inside the Target application (see [Recorder runtime](#recorder-runtime)).
 
@@ -1739,7 +1741,7 @@ sequenceDiagram
   R->>P: start dotnet build … or dotnet exec …
   alt the process ends
     P-->>R: exit code
-  else the timeout fires (3.b) or the User cancels (*.a)
+  else the timeout fires (3.a or 3.b) or the User cancels (*.a)
     R->>P: kill the process tree
   end
   R-->>B: TargetRun
@@ -1760,9 +1762,9 @@ sequenceDiagram
   D->>L: 2. Locate(syntax tree, line)
   L-->>D: LocatedMethod: the declaration, or NO_TARGET_METHOD (2.a) or UNSUPPORTED_TARGET_METHOD (2.b)
   D->>SC: 3. Compile(source folder, project file, syntax tree, folder of assembly)
-  D->>D: 3. the method's symbol, signature and types, or UNSUPPORTED_TARGET_METHOD (2.b) or UNRESOLVED_TYPE (3.a)
+  D->>D: 3. the method's symbol, signature and types, or UNSUPPORTED_TARGET_METHOD (2.b), which is checked first, or UNRESOLVED_TYPE (3.a)
   D->>V: 4. Select(the method's symbol)
-  D->>O: 5. Suggest(request, project file, the method's type)
+  D->>O: 5. Suggest(request, project file, the method's signature)
   D-->>C: TargetDescriptionResult
 ```
 
@@ -1854,7 +1856,7 @@ classDiagram
     +Select(symbol)$ IReadOnlyList~CapturableValue~
   }
   class OptionsSuggester {
-    +Suggest(request, projectFile, typeName)$ Suggestion
+    +Suggest(request, projectFile, signature)$ Suggestion
   }
   IProcessRunner <|-- IInstrumentation
   IProcessRunner <|.. TargetProcessRunner
@@ -1884,8 +1886,8 @@ classDiagram
 | `TargetLocator` | Pure. Finds the method at a line in the syntax tree of `--file`: the innermost declaration whose span, its attributes included, holds the line. Lambdas, anonymous methods and local functions are skipped, so a line in one of them selects the declaration around it. It returns a `LocatedMethod`: the method's declaration, or an error code and its message. <ul><li>A method declaration with a body that is not an explicit interface implementation, in a type that is not `file`-local, is the method.</li><li>A constructor, a static constructor, a finalizer, an operator, a conversion operator, a property, indexer or event, or one of their accessors, a method without a body, an explicit interface implementation, a method of a `file`-local type or of a type nested in one, and top-level statements cannot be targeted (see [Limitations and open points](#limitations-and-open-points-4)): `UNSUPPORTED_TARGET_METHOD`, whose message names the kind. So is a line in a lambda or anonymous method whose nearest enclosing member is a field or property initializer.</li><li>Any other line, e.g. on a field or between two members, is `NO_TARGET_METHOD`.</li></ul> |
 | `SourceCompiler` | Builds a Roslyn compilation in memory, as C# 12 with the preprocessor symbols of a `net8.0` Debug build, from: <ul><li>every `.cs` file in the source folder and its subfolders, except those in `bin`, `obj` and `.dotreplay` folders, and `--file`, if it lies outside;</li><li>the global usings that the .NET SDK adds for `Microsoft.NET.Sdk` when the project file enables `ImplicitUsings`, and its `Using` items;</li><li>as references, the `net8.0` reference assemblies of the compile check of [Test Generation](#test-generation) and, when the request has `assembly`, the assemblies in its folder. The front end's workspace folder is not searched, because the contract uses it only to propose `suggestedOptions`.</li></ul> A type in both the source and an assembly is taken from the source, as the C# compiler does. A file that it cannot read is left out. Compile errors are not reported: a type that cannot be bound stays an error type. |
 | `SymbolNames` | Pure. Writes a Roslyn type as a `TypeName` of `Core`, in the type-name format of the [Analyses](#analyses) Output, as `AssemblyInspector` does for a Mono.Cecil type. Writes a method as the signature that `--method` takes: the declaring type with its outer types and type parameters, the method with its type parameters, and each parameter with its `ref`, `out` or `in` modifier and its type, with C# aliases for the built-in types and full names for the others, without spaces, e.g. `Com.Example.Box<T>.Put(T,System.Collections.Generic.List<int>)`. A `?` is written only on a value type. A `ref readonly` parameter gets the modifier that `AssemblyInspector` matches for its metadata (`in` with `IsReadOnlyAttribute`, otherwise `ref`); a tuple type is written as `System.ValueTuple<…>`, and `dynamic` as `object`, as in the metadata. Tests shared with `AssemblyInspector` check that the signature of every method of a sample application resolves to that method. |
-| `CapturableValues` | Pure. Selects the values that can be captured for a method, with the `captureKey`s that the `record` command accepts (see [Controller](#controller) Inputs): <ul><li>each parameter as an `argument`, with `arg:<position>`, its name and its type; a `ref`, `out` or `in` parameter has the type it refers to;</li><li>then, of the fields of the method's type and of its base types, each one that `AssemblyInspector` would bind to the method (see [Analyses](#analyses) Inputs), as a `field`, with `field:<full name>`, i.e. the full name of its declaring type and its name in the metadata, its type and its `static` flag. The fields of the method's type come first, then those of its base types, nearest first, each in the order of the source, up to the first base type that is not in the source, because Target methods and fields must be in the main assembly.</li></ul> A field whose type is or contains a pointer or function pointer is left out, because `record` does not bind it. An auto-property counts as its backing field, `<Name>k__BackingField`, and is shown with the property's name. Two fields with the same name are shown as `Type.field`, as in `run.json`. |
-| `OptionsSuggester` | Proposes the keys of the `dotnet` part that the request lacks, `source` and `assembly`, as paths relative to the front end's workspace folder with `/` between folders, and only when there is one. It returns a `Suggestion`: the proposed keys and the notes. <ul><li>`source`: the folder of the project file, if there is one;</li><li>`assembly`: of the `.dll` files in the `bin` folders under the workspace folder that have a `.runtimeconfig.json` next to them, i.e. applications, the most recently written one whose metadata, read with Mono.Cecil, defines the method's declaring type. If there is none, a note says to build the Target application, so that `assembly` is proposed with the next Target method, or to set it.</li></ul> A proposal that fails, e.g. on a folder that cannot be read, is left out. |
+| `CapturableValues` | Pure. Selects the values that can be captured for a method, with the `captureKey`s that the `record` command accepts (see [Controller](#controller) Inputs): <ul><li>each parameter as an `argument`, with `arg:<position>`, its name and its type; a `ref`, `out` or `in` parameter has the type it refers to;</li><li>then, of the fields of the method's type and of its base types, each one that `AssemblyInspector` would bind to the method (see [Analyses](#analyses) Inputs), as a `field`, with `field:<full name>`, i.e. the full name of its declaring type and its name in the metadata, its type and its `static` flag. The fields of the method's type come first, then those of its base types, nearest first, each in the order of the source, up to the first base type that is in another project or assembly, because Target methods and fields must be in the main assembly.</li></ul> A field whose type is or contains a pointer or function pointer is left out, because `record` does not bind it. An auto-property counts as its backing field, `<Name>k__BackingField`, and is shown with the property's name. Two fields with the same name are shown as `Type.field`, as in `run.json`. |
+| `OptionsSuggester` | Proposes the keys of the `dotnet` part that the request lacks, `source` and `assembly`, as paths relative to the front end's workspace folder with `/` between folders, and only when there is one. It returns a `Suggestion`: the proposed keys and the notes. <ul><li>`source`: the folder of the project file, if there is one;</li><li>`assembly`: of the `.dll` files in the `bin` folders under the workspace folder that have a `.runtimeconfig.json` next to them, i.e. applications, the most recently written one whose metadata, read with Mono.Cecil, defines the method: its declaring type with a method of its signature, matched with the rules of `AssemblyInspector`. If there is none, e.g. because every build is older than the method, a note says to build the Target application, so that `assembly` is proposed with the next Target method, or to set it.</li></ul> A proposal that fails, e.g. on a folder that cannot be read, is left out. |
 
 #### Recorder runtime
 
@@ -1951,7 +1953,7 @@ This section describes the failures that `Instrumentation` raises. Which error c
 | `--file` cannot be read | `Describe`: `InstrumentationException` | `INVALID_ARGUMENTS` (1.a) |
 | The line is not inside a method, or the method there cannot be targeted | `TargetLocator`, or `TargetDescriber` for a type that is or contains a pointer or function pointer: the contract's error document in the `TargetDescriptionResult` | `NO_TARGET_METHOD` (2.a) or `UNSUPPORTED_TARGET_METHOD` (2.b) |
 | A type of the signature, or of a value that can be captured, cannot be resolved | `TargetDescriber`: the contract's error document in the `TargetDescriptionResult` | `UNRESOLVED_TYPE` (3.a) |
-| No built application defines the method's type, or a proposal fails | `OptionsSuggester` | no error: a note in `suggestedOptionsNotes` (5.a), or no proposal |
+| No built application defines the method, or a proposal fails | `OptionsSuggester` | no error: a note in `suggestedOptionsNotes` (5.a), or no proposal |
 
 #### Limitations and open points
 
@@ -1963,11 +1965,11 @@ This section describes the failures that `Instrumentation` raises. Which error c
 - **Exception messages:** the Recorder reads `Exception.Message`, which runs code of the Target application when an exception type overrides it.
 - **Field names:** a value's fields are named as in the metadata, so an auto-property shows as `<Name>k__BackingField`. A hidden field is written as `<declaring type>.<name>`, which test generation sets on that base type (see `ValueRebuilder` under [Test Generation](#test-generation)).
 - **Child processes:** processes started by the Target application are not recorded, because `StartupHook` removes its environment variables.
-- **Generic, `async` and iterator methods** are designed above and are implemented in the milestone "Analysis of .NET-specific constructs; list of unsupported ones". That milestone also verifies async iterators (`IAsyncEnumerable<T>`), designed as above, including their early end through `DisposeAsync`, and `ValueTask` and custom async method builders, which are woven through their builder's `SetResult` and `SetException` like `Task`.
+- **Generic, `async` and iterator methods** are designed above and are implemented in the M3 activity "Analysis of .NET-specific constructs; list of unsupported ones". That activity also verifies async iterators (`IAsyncEnumerable<T>`), designed as above, including their early end through `DisposeAsync`, and `ValueTask` and custom async method builders, which are woven through their builder's `SetResult` and `SetException` like `Task`.
 - **Startup hook:** loading the Recorder through `DOTNET_STARTUP_HOOKS` is to be verified in M2. The fallback is to add the Recorder to the copied `deps.json`.
 - **Startup hooks of the User:** a `DOTNET_STARTUP_HOOKS` that the User has set is replaced, so the User's own startup hooks do not run in the recording.
 - **Startup hooks turned off:** a Target application whose `runtimeconfig.json` turns startup hooks off (`System.StartupHookProvider.IsSupported`) does not load the Recorder, so the analysis ends with `INSTRUMENTATION_FAILED`.
-- **Shared frameworks:** `Weaver` resolves the value types of other assemblies only in the Target application's folder and in DotReplay's own .NET runtime, so a parameter or bound field whose declared type is a value type of ASP.NET Core or Windows Desktop is not recorded. Target applications on these frameworks are to be verified in M2.
+- **Shared frameworks:** `Weaver` resolves the value types of other assemblies only in the Target application's folder and in DotReplay's own .NET runtime, so a parameter or bound field whose declared type is a value type of ASP.NET Core or Windows Desktop is not recorded. Target applications on these frameworks are to be verified in the M3 activity "Analysis of .NET-specific constructs; list of unsupported ones".
 - **BCL code inside the Recorder:** reflection, `Guid.NewGuid`, file writes and the enumeration of some concurrent collections, e.g. `ConcurrentBag<T>`, whose locks the Target application's threads also take, may synchronize internally. This is to be verified in O1 with the probe of the SharpDetect experiment: two threads that do not overlap and write a field without a lock. The race must still be reported on the instrumented Target application, and the sharpdetect Strategy must drop a report of the race on the call total of `CallRecorder` itself.
 - **Probe effect:** recording slows every call, so the interleaving of threads can differ from a run without instrumentation. It can only be kept small (R14). Reading a bound static field at the entry of a call can also run its type's static constructor earlier than without instrumentation.
 - **Start order:** calls that start on different threads at nearly the same time are ordered only as precisely as the timestamp. Such calls are concurrent, so either order is valid.
@@ -1983,7 +1985,7 @@ This section describes the failures that `Instrumentation` raises. Which error c
 
 ### Core
 
-> **NOTE:** This section specifies how the `Core` module is built. It covers the parts of R9, R18, R22, R24, R26, R28 and R33 that `Core` provides: the models of the Session directory, which are `Core`'s form of the contract's schemas, with their readers and writers; the stage interface with its error codes; the interfaces through which the stages, and the `Cli` for `describe-target`, use `Instrumentation`; and the models of the output of `describe-target`. `Core` implements the formats that the contract (`e85ddcd`, see [Overview](#overview)) and the Output of each stage specify, and adds no behaviour of a stage. The Strategy API also lives in `Core`, but is specified in [Analyses](#analyses).
+> **NOTE:** This section specifies how the `Core` module is built. It covers the parts of R9, R18, R22, R24, R26–R29 and R33 that `Core` provides: the models of the Session directory, which are `Core`'s form of the contract's schemas, with their readers and writers; the stage interface with its error codes; the interfaces through which the stages, and the `Cli` for `describe-target`, use `Instrumentation`; and the models of the output of `describe-target`. `Core` implements the formats that the contract (`e85ddcd`, see [Overview](#overview)) and the Output of each stage specify, and adds no behaviour of a stage. The Strategy API also lives in `Core`, but is specified in [Analyses](#analyses).
 
 `Core` depends only on the .NET base class library, `System.Text.Json` included. Every type of this section is public.
 

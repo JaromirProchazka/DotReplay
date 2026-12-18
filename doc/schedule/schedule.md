@@ -31,8 +31,8 @@
 |  | Defence presentation and demonstration | Month 9 | 0.5 | |
 | Reserve | Unforeseen technical problems | Months 7–9 | 2 | |
 | **Main goals** |  |  | **30** | |
-| O1 Concurrency study (optional; R7, R8) | Design of thread-aware traces and of the data contract extension | Month 6 | 1 | |
-|  | Prototype of thread-aware recording; detection of data races and deadlocks with SharpDetect | Month 7 | 3 | |
+| O1 Concurrency study (optional; R7, R8) | Design of thread-aware recordings and of the data contract extension | Month 6 | 1 | |
+|  | Prototype of thread-aware recording; detection of data races and deadlocks with SharpDetect; interleaving and fuzzing Strategies | Month 7 | 3 | |
 |  | Experiments on the SCT benchmark programs; report on findings and limitations | Month 8 | 2 | |
 | O2 Performance optimization (optional; R14, R15) | Reduction of the overhead and start-up time, only if the measurements fail the requirements | Months 7–8 | 2 | |
 | **Optional goals** | Started only when the main goals are on track |  | **8** | |

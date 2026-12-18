@@ -24,7 +24,7 @@
 - 3.d. The build of the Test suite lacks a selected test (`tests.json` and the test project disagree); System runs no test and terminates with the `INVALID_TEST_SUITE` error and an error message listing the missing tests. `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results.
 - 3.e. A test crashes its test host (e.g. by a `StackOverflowException` or `Environment.Exit` in the Target method); System marks its result with the `TEST_CRASHED` fault (status `error` in `results.json`) and continues with the other tests. The Manifest records the output as `PARTIAL`.
 - \*.a. The User stops the System (e.g. Ctrl+C) at any step before the stage's final writes (see [Controller](../architecture.md#controller)); System stops the running tests and ends the stage with the `CANCELLED` error and an error message. The test results and Traces collected so far are kept, `results.json` gets a top-level `error`, and the Manifest records the output as `PARTIAL`.
-- \*.b. The Session directory cannot be written; System terminates with the `SESSION_DIRECTORY_ERROR` error and an error message. `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results.
+- \*.b. The Session directory cannot be written, or a working folder left by an earlier run cannot be removed; System terminates with the `SESSION_DIRECTORY_ERROR` error and an error message. `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results.
 - \*.c. The System fails unexpectedly; System terminates with the `INTERNAL_ERROR` error and an error message. `results.json`, if it can be written, gets a top-level `error` and keeps the earlier results.
 
 ## Postconditions

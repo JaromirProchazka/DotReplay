@@ -13,7 +13,7 @@
 3. System resolves the method's signature and the types of its arguments and fields from the source of the Target application's project, from .NET 8 and, if the configuration gives `assembly`, from the built Target application.
 4. System selects the values that can be captured: the method's arguments, then the fields of its class and of its base classes that the `record` command can bind to this method.
 5. If no configuration was given, or its `dotnet` part is missing or lacks `source` or `assembly`, and the front end's workspace folder is known, System proposes the missing keys: the folder of the project, and a built Target application in the front end's workspace folder that holds the method.
-6. System prints the Target description to the standard output: the signature, a short name, the line where the declaration starts, the values that can be captured, and the proposal, if any.
+6. System prints the Target description to the standard output: the signature, a short name, the line of the method's first modifier or, without one, of its return type, the values that can be captured, and the proposal, if any.
 
 ## Alternative Flows
 

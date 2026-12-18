@@ -26,16 +26,21 @@ Developers can thus spend more time on understanding errors, updating source cod
 
 ## List of Terms
 
+Within a sentence, the terms stage, test generation, test running, test generator, full run, front end and test project are written in lowercase.
+
 - **User**: A C#/.NET developer tasked with fixing a reported bug.
-- **Target methods**: The set of methods and variables relevant to a reported bug. The User expects the bug to manifest in the runtime values and arguments of these methods and variables.
-- **Target application**: The application or environment, and its configuration, relevant to the reported bug. It can be run with instrumentation to replicate the bug.
+- **System**: DotReplay, the back end that this documentation specifies.
+- **Target method**: A method of the Target application that the User chooses as relevant to a reported bug, and whose calls the System records. The User expects the bug to manifest in the runtime values of its arguments and of the fields recorded with it; these fields, selected with `--fields` or the `field:` keys of a Record request, are the variables of R1.
+- **Target application**: The .NET application under analysis, relevant to the reported bug, given by its main assembly. Its configuration is given separately (R2). It can be run with instrumentation to replicate the bug.
 - **Testing / Test suite / Tests**: A set of automatically generated unit tests with arguments collected by the runtime analysis. It is the `tests.json` file, together with the generated test sources.
   - **Test generation**: Automatic generation of the Test suite.
   - **Test running**: Execution of the Test suite and collection of Traces and test results. The test results are the `results.json` file.
+  - **Test project**: The xUnit project that holds the generated test sources; test generation writes it and test running builds it ([Generated test project](architecture.md#generated-test-project)).
 - **Argument values**: A set of tuples of runtime values of Target method arguments and runtime variables, collected by the dynamic analysis.
 - **Analysis output file**: The file produced by the analysis stage. It contains the captured Argument values in the common format written by every Strategy. It is the `trace.json` file.
 - **Trace**: Information about the execution of a given test from the Test suite. Not to be confused with the `trace.json` file, which is the Analysis output file.
 - **API or Contract or Back-end API/Contract**: A well-defined, documented API providing all the information important for a front-end GUI. It is a data contract: a JSON schema plus a command-line interface. Version 1 is defined in the [Auto Debugger contract](https://github.com/norilanda/debug-infra-gentests/tree/develop/vs-code-extension/contract).
+- **Front end**: A GUI client of the System, developed as an independent project, that uses the System only through the Back-end API, e.g. the VS Code extension of the Auto Debugger contract.
 - **The case study**: A benchmark and test on a chosen medium-sized C#/.NET application.
 - **Target machine**: The machine used for running the case study:
   - AMD Ryzen 5 4600HS processor
@@ -44,7 +49,9 @@ Developers can thus spend more time on understanding errors, updating source cod
   - Windows
 - **Session directory**: A directory produced by the System, containing its results. These results follow the Back-end API. It is the contract's run directory, marked by the `run.json` file, or by the `request.json` of a `record` command that ended early.
 - **Stage**: A System module implementing one part of the Debugging workflow (analysis, test generation, test running).
+- **Full run**: One command that runs the three stages in order, `dotreplay [options]` or the contract's `record`, and ends with the next-step hint ([pipeline_run.md](use-cases/pipeline_run.md)).
 - **Strategy**: Swappable, potentially custom, code loaded and run by the analysis stage (in the future, potentially also by other stages).
+- **Recorder**: The part of the System that runs inside the instrumented Target application and records the calls of the Target methods ([Recorder runtime](architecture.md#recorder-runtime)).
 - **Finding**: A concurrency error (a deadlock or a data race) reported by a concurrency Strategy. Findings are stored in the Analysis output file, under the `findings` key, and refer to the recorded calls and threads.
 - **Exhaustive combinatorial testing**: A test generation approach in which tests are generated for each possible combination of Target method values. The configurable `maxArgumentCombinations` value limits the number of tests.
 - **Test generator**: Swappable code, built into the System, that the test generation stage runs to generate the tests; `exhaustive` (Exhaustive combinatorial testing) is the default.
@@ -55,7 +62,7 @@ Developers can thus spend more time on understanding errors, updating source cod
   - `FAILED`: the stage ended with an error and kept no output. Where the contract requires, the failure itself is written, e.g. `run.json` with status `failed`, or an `error` result for each test that did not build.
 
   After a full run, the Manifest also holds the next-step hint: a message telling the User their next action (R6).
-- **Run configuration**: A configuration file specifying the System's runtime properties.
+- **Run configuration**: The configuration of a run of the System, i.e. its runtime properties: a JSON file given with `--config`, or the `dotnet` part of a Record request.
 - **Record request**: The contract's `request.json`: what a front end asks the `record` command to record. It names the Target methods and the values to capture, and holds a Run configuration in its `dotnet` part. The System copies it into the Session directory.
 - **Target description**: The answer of the `describe-target` command when a Target method can be recorded at a line of a C# source file: its signature, a short name, where its declaration starts, the values that can be captured for it and, if any, the proposed `dotnet` options. Otherwise the command answers with the contract's error document, which says why. A front end uses it so that the User can choose Target methods in the source editor.
 
@@ -95,11 +102,11 @@ Some parts of this workflow are reserved for the developer's intervention, like 
 
 ### Step-by-step description
 
-1. The developer chooses a set of procedures and variables in the source code relevant to the bug. The dynamic analysis runs on these.
+1. The developer chooses a set of procedures and variables in the source code relevant to the bug. The analysis stage runs on these.
 
-2. The System runs the dynamic analysis. For each relevant method call, it records the values of the arguments and the fields of the receiver object (internal state), and the runtime values of relevant global variables and contents of global data structures.
+2. The System runs the analysis stage. For each relevant method call, it records the values of the arguments and the fields of the receiver object (internal state), and the runtime values of relevant global variables and contents of global data structures.
 
-3. In this step, tests for all possible combinations of runtime values collected by the dynamic analysis are generated. This implies that at least one test case is generated for each observed call of every Target method, because the developer does not know exactly — right at the beginning of a debugging session — which method calls and argument values trigger the runtime error.
+3. In this step, tests for all possible combinations of runtime values collected by the analysis stage are generated. This implies that at least one test case is generated for each observed call of every Target method, because the developer does not know exactly — right at the beginning of a debugging session — which method calls and argument values trigger the runtime error.
 
 4. When the execution of all tests for possible scenarios finishes, a set of failing tests points developers towards input values (method call arguments, object fields) and source code fragments that are likely responsible for the error being analyzed. Developers then carefully inspect the respective source code fragments to find out where and how the error occurs.
 
@@ -132,7 +139,7 @@ Some parts of this workflow are reserved for the developer's intervention, like 
 | R23. Stages are invoked only through the controller and exchange data only through the model. | Should | System | Non-functional | Expected | R10, R11 | |
 | R24. The analysis stage supports multiple swappable Strategies, including custom ones (concurrency Strategies can be swapped in at this point). Every Strategy writes the collected values in the common format. | Should | System | Non-functional | Normal | R3 | |
 | R25. The User can select and configure built-in or custom analysis Strategies in the Run configuration. | Should | User | Functional | Normal | R2, R24 | |
-| R26. Every failure ends with a documented error code and message; values that cannot be captured are marked `UNSUPPORTED`; incomplete outputs are marked as `PARTIAL`. | Should | System | Non-functional | Expected | | |
+| R26. Every failure ends with a documented error code and message; values that cannot be captured are marked `UNSUPPORTED`; incomplete outputs are marked as `PARTIAL`. | Should | System | Non-functional | Expected | R28 | |
 | R27. Target executions and test runs have configurable timeouts, so a hanging target (e.g. a deadlock) ends with TIMEOUT, and a hanging test with TEST_TIMEOUT, instead of blocking. | Could | System | Non-functional | Expected | R3, R5 | For longrunning apps, the target app timeout is set by user to some large number. |
 | R28. The data contract is versioned, and every stage output is published atomically with a Manifest containing its status. | Should | System | Non-functional | Expected | R9 | |
 | R29. Captured values are bounded by configurable limits (depth, collection size, string length); values exceeding them are marked `TRUNCATED`, except a collection exceeding its size limit, which keeps its first elements and its real size. | Could | System | Non-functional | Normal | R13, R14 | |
@@ -166,7 +173,7 @@ Another risk is an unforeseen limitation of the technologies used. For instance,
 
 We plan to evaluate the project on mid-sized applications from the SWE-Sharp-Bench benchmark for C#. It features 150 real bugs and issues from 17 mid-sized open-source repositories.
 
-As success criteria, the test application is configured, runtime values are captured, valid tests are generated, and the bug is localized through the generated tests. Further, we aim to measure the instrumentation overhead and the start-up time to evaluate requirements R14 and R15.
+As success criteria, the Target application is configured, runtime values are captured, valid tests are generated, and the bug is localized through the generated tests. A test of the exhaustive generator fails only when the Target method throws or hangs, so a bug that only gives a wrong result is localized after the User adds an assertion (the [Test Generation](architecture.md#limitations-and-open-points-1) limitation "Oracle"). Further, we aim to measure the instrumentation overhead and the start-up time to evaluate requirements R14 and R15.
 
 ### Evaluation on concurrent applications
 

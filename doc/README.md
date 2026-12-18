@@ -17,11 +17,11 @@ Read these in order the first time:
 | File / Section | Use it when | Source-of-Truth Hierarchy |
 | --- | --- | --- |
 | [Requirements](documentation.md#requirements) | Implementing or changing a feature. Requirements have IDs (`R1`, `R2`, …); reference them in plans, commits and tests. | 1 (highest priority) |
-| [use-cases/](use-cases/) | Implementing the behavior of a stage, the full run or the `describe-target` command. There is one use case per stage, [analysis](use-cases/analysis.md), [test generation](use-cases/test_generation.md) and [test running](use-cases/tests_run.md), one for the full run, [pipeline run](use-cases/pipeline_run.md), and one for the `describe-target` command, [target description](use-cases/target_description.md). | 2 |
+| [use-cases/](use-cases/) | Implementing the behavior of a stage, the full run or the `describe-target` command. There is one use case per stage, [analysis](use-cases/analysis.md), [test generation](use-cases/test_generation.md) and [test running](use-cases/tests_run.md), one for the [full run](use-cases/pipeline_run.md), and one for the `describe-target` command, [target description](use-cases/target_description.md). | 2 |
 | [Architectural Overview](architecture.md#overview) | Overall System design and architectural decisions. | 3 |
 | [Specification](architecture.md#modules) |  Specification of Modules, their dependencies and how the controller calls the stages. | 4 |
 | [errors.md](errors.md) | Reporting a failure. It lists every error, fault and value marker by stage, the error documents of `describe-target`, and how each affects the Manifest status. | 5 |
-| [.limits.md](.limits.md) | Looking for the known limitations of the specification and the known inconsistencies of the docs and the demo. | - |
+| [.limits.md](.limits.md) | Looking for the design decisions and known limitations of the specification, the requirements not yet covered, and the known inconsistencies of the docs and the demo. | - |
 | [Evaluation](documentation.md#evaluation) | Planning benchmarks and the case study (R14, R15). | - |
 | [Risks](documentation.md#risks) | Judging performance and technology limits. | - |
 | [schedule/schedule.md](schedule/schedule.md) | Checking which milestone a feature belongs to. | - |
