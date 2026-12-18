@@ -123,7 +123,7 @@ Every option can be given on the command line or as a key of the Run configurati
 | `--fields` | `fields` | Target variables as full names, e.g. `Com.Example.Account.balance`, separated by commas outside `<>`. | none |
 | `--args` | `args` | The application arguments. They are passed to the process as an argument list and never written to a file (R18), except in the `request.json` of the `record` command (see the [Controller](#limitations-and-open-points-3) limitations). | none |
 | `--source` | `source` | The source folder of the Target application. The analysis stage only passes it on, for the source references in tests (R12). | none |
-| `--output-dir` | `outputDir` | The Session directory. Required. It must not be the folder of `--assembly` or lie inside it. It is not checked to be a Session directory: the analysis removes every file DotReplay owns there (see [Modules](#modules)) and writes `run.json` and the Manifest there, also when validation fails, e.g. after a typo in `--assembly`. So it removes the User's edits in `tests/`, or the `*Test.cs` files of a folder `tests/` that is not DotReplay's. | |
+| `--output-dir` | `outputDir` | The Session directory. Required. It must not be the folder of `--assembly` or lie inside it. It is not checked to be a Session directory: the analysis removes every file DotReplay owns there (see [Modules](#modules)) and writes `run.json` and the Manifest there, also when validation fails, e.g. after a typo in `--assembly`. So it removes the User's edits in `tests/`, or the `*Test.cs` files of a folder `tests/` that is not DotReplay's. It must lie outside any repository and any SDK-style project folder, the Target application's included: an SDK-style project around it compiles `tests/*.cs`, and some build files of a repository around it still apply to the generated test project (see [Limitations and open points](#limitations-and-open-points-1) of Test Generation). This is not checked. | |
 | `--strategy` | `strategy` | A built-in Strategy name, or in the file an object `{ "assembly": …, "type": …, "options": {…} }` (R25). | `record` |
 | `--strategy-assembly` | `strategy.assembly` | The `.dll` of a custom Strategy. `--strategy` then names its type, if the assembly holds more than one. | |
 | `--strategy-option key=value` (repeatable) | `strategy.options` | Options handed to the Strategy's `Validate`. | none |
@@ -457,12 +457,16 @@ This section implements the [test_generation.md](use-cases/test_generation.md) u
 ```mermaid
 flowchart LR
   CLI["Cli: controller"] --> STAGE
+  CLI -- "names, generators" --> CAT
   subgraph GEN["Generation"]
     STAGE["GenerationStage"]
     READER["AnalysisOutputReader"]
     RES["TargetResolver"]
-    EXH["ExhaustiveGenerator"]
-    CONC["ConcurrencyGenerator (O1)"]
+    CAT["TestGenerators"]
+    subgraph GENS["Test generators (swappable)"]
+      EXH["ExhaustiveGenerator"]
+      CONC["ConcurrencyGenerator (O1)"]
+    end
     CODE["TestCodeWriter"]
     VAL["ValueRebuilder"]
     SRC["SourceLocator"]
@@ -476,8 +480,9 @@ flowchart LR
   TESTS[("tests/ and .dotreplay/tests/: generated test project")]
   STAGE --> READER
   STAGE --> RES
-  STAGE --> EXH
-  STAGE -.-> CONC
+  CAT --> EXH
+  STAGE -. "runs the selected one" .-> EXH
+  STAGE -. "runs it on findings (O1)" .-> CONC
   STAGE --> CODE
   STAGE --> CHK
   STAGE --> PROJ
@@ -492,7 +497,7 @@ flowchart LR
   GEN --> CORE
 ```
 
-Generation references only `Core` and Roslyn (`Microsoft.CodeAnalysis.CSharp`), not `Instrumentation`. Roslyn reads the Target application's metadata, and the compile check needs Roslyn anyway. The generators are built in (see [Structure](#structure)), so `ITestGenerator` lives in Generation, not in `Core`. The dotted arrow is O1.
+Generation references only `Core` and Roslyn (`Microsoft.CodeAnalysis.CSharp`), not `Instrumentation`. Roslyn reads the Target application's metadata, and the compile check needs Roslyn anyway. The test generators are built in (see [Structure](#structure)), so `ITestGenerator` lives in Generation, not in `Core`. They are swappable. `TestGenerators` lists the ones that can be selected: the `Cli` checks the selected name against it before any stage starts, and passes its generators to `GenerationStage`, which runs the selected one. The concurrency generator is not selected: it runs in addition whenever `trace.json` has findings (O1). As in [Structure](#structure), dotted arrows are run-time choices.
 
 #### Flow
 
@@ -509,6 +514,7 @@ sequenceDiagram
   participant SD as SessionDirectory
   CLI->>CLI: parse options, read the Manifest's analysis entry into GenerationRequest
   CLI->>ST: Validate(request)
+  ST->>ST: find the selected ITestGenerator by its Name
   ST->>RD: 1. Read(run.json, trace.json)
   RD-->>ST: targets and CombinationSpaces
   ST->>RS: 1. Resolve(target.json, targets)
@@ -516,6 +522,7 @@ sequenceDiagram
   ST-->>CLI: GenerationPlan
   CLI->>ST: Run(plan)
   ST->>SD: remove the outputs of an earlier test generation (R33)
+  Note over ST,G: O1: when trace.json has findings, the concurrency generator runs first
   loop until the generator ends or the User cancels
     ST->>G: 2. next TestCases
     ST->>ST: TestCodeWriter writes them as a batch of test methods
@@ -546,6 +553,12 @@ When `--run-dir` does not exist, the stage reports `MISSING_ANALYSIS_OUTPUT` and
 
 ```csharp
 // Generation module: generators are built in, never loaded from user assemblies.
+public static class TestGenerators
+{
+    public static IReadOnlySet<string> Names { get; }                    // the selectable ones: "exhaustive"
+    public static IReadOnlyList<ITestGenerator> Selectable();            // one new instance of each
+}
+
 public interface ITestGenerator
 {
     string Name { get; }                                   // e.g. "exhaustive"
@@ -572,7 +585,7 @@ public sealed record TestCase(
     IReadOnlyList<int> CallIndices);                       // ascending; empty for a synthetic test
 
 public sealed class GenerationStage(
-    TargetResolver resolver, IReadOnlyList<ITestGenerator> generators,
+    TargetResolver resolver, IReadOnlyList<ITestGenerator> generators,   // TestGenerators.Selectable()
     CompileChecker compiler, SessionDirectory session)
 {
     public GenerationPlan Validate(GenerationRequest request, CancellationToken cancellation);  // throws StageError
@@ -610,8 +623,13 @@ classDiagram
     +Run(plan, cancellation) StageReport
     +Fail(runDirectory, error)
   }
+  class TestGenerators {
+    +Names IReadOnlySet~string~$
+    +Selectable()$ IReadOnlyList~ITestGenerator~
+  }
   ITestGenerator <|.. ExhaustiveGenerator
   ITestGenerator <|.. ConcurrencyGenerator
+  TestGenerators --> ExhaustiveGenerator
   GenerationStage --> AnalysisOutputReader
   GenerationStage --> TargetResolver
   GenerationStage --> ITestGenerator
@@ -630,18 +648,19 @@ All classes are in the Generation module.
 
 | Class | Responsibility |
 | --- | --- |
-| `GenerationStage` | <ul><li>Validates in the order given under Flow.</li><li>Removes the outputs of an earlier test generation (R33).</li><li>Runs the concurrency generator (O1), then the selected generator.</li><li>Passes their tests in batches through `TestCodeWriter` and `CompileChecker` to `TestProjectWriter`, and writes the outputs.</li><li>Reports `PARTIAL` when the limit left combinations out or a test was removed.</li><li>Writes the failed `run.json` of an error.</li></ul> |
+| `GenerationStage` | <ul><li>Validates in the order given under Flow.</li><li>Removes the outputs of an earlier test generation (R33).</li><li>`Validate` finds the selected generator: the one whose `Name` is the request's `Generator`. `Run` runs it; in O1, when `trace.json` has findings, it first runs the concurrency generator, whose calls the selected generator leaves out (`ClaimedCalls`).</li><li>Passes their tests in batches through `TestCodeWriter` and `CompileChecker` to `TestProjectWriter`, and writes the outputs.</li><li>Reports `PARTIAL` when the limit left combinations out or a test was removed.</li><li>Writes the failed `run.json` of an error.</li></ul> |
+| `TestGenerators` | Static. The catalog of the selectable test generators, all built in: for now only `exhaustive` (`ExhaustiveGenerator`, the default); others can be added (see [Structure](#structure)). `Names` serves `RequestBuilder`, which reports any other name with `INVALID_ARGUMENTS`, and `Selectable` creates the generators that `StageFactory` passes to `GenerationStage` (see [Controller](#controller)). The concurrency generator is not in it, because it is never selected; how it is created is left to O1. |
 | `AnalysisOutputReader` | Reads `run.json`, then `trace.json` call by call, never the whole file at once. <ul><li>Checks `schemaVersion` 1, `language` `dotnet`, the contract's rules 1, 2, 3 and 9, and `counts.calls` (rule 7). A violation is `INVALID_ANALYSIS_OUTPUT`.</li><li>Replaces a `ref` that points into another captured value of the same snapshot by a copy of that object, so that each value stands alone.</li><li>Groups the calls by Target method and `typeArguments`, and builds one `CombinationSpace` per group from their entry snapshots.</li><li>Keeps `threads` and `findings` for the concurrency generator (R30).</li></ul> |
 | `TargetResolver` | Resolves each Target method of `run.json` with Roslyn, in the assembly named by `.dotreplay/target.json`. It converts the signature with the same rules as `AssemblyInspector` of [Instrumentation](#instrumentation), and a shared test checks that both resolve it alike. It returns a `TestableTarget` with: <ul><li>whether the method is static, and whether the test project can access it;</li><li>its parameter modifiers and its return shape: value, `void`, `Task`/`ValueTask`, iterator or async iterator;</li><li>how to create the receiver: its parameterless constructor, else an uninitialized object; none for an abstract type or an interface;</li><li>each captured field: static, `readonly`, accessible.</li></ul> A missing assembly or Target method, or a signature that now matches several methods, e.g. after a new overload, is `INVALID_ANALYSIS_OUTPUT`, and the User runs the analysis again. |
 | `CombinationSpace` | Immutable. For one group, it holds the distinct entry values of each captured argument and field, in the order of their first call. Values are compared by content, with object `id`s renumbered. <ul><li>Combinations are numbered by their position in the product (a `BigInteger`); the first `captureId` varies slowest.</li><li>It also lists the positions of the recorded calls, with their `callIndex`.</li><li>An `out` parameter is not a dimension.</li></ul> |
 | `ExhaustiveGenerator` | Exhaustive combinatorial testing (R31). <ul><li>Keeps the combinations of recorded calls of all Target methods first. Then it fills the rest of the `maxArgumentCombinations` limit with synthetic combinations, one Target method after another in `targetId` order.</li><li>If the recorded combinations alone exceed the limit, it keeps the first ones in `targetId` order, then product order.</li><li>It works out which positions to emit from the spaces, without walking the whole product, and emits each Target method's tests in product order.</li><li>A test's `callIndices` are the recorded calls with its combination, without the `ClaimedCalls`.</li></ul> |
 | `ConcurrencyGenerator` | O1. One test per Finding, as in the SharpDetect experiment. It replays the Finding's calls on their threads, started together. A deadlock fails on a timeout, and a data race on a lost update. O1 decides where its tests go in `tests.json` and whether they count toward the limit. Until O1, the stage prints a warning that `findings` get no tests, and `threads` are not used (R8 open). |
 | `TestNaming` | Pure. The `testId` is `<namespace>.<type>Test#Test<method>_Scenario<n>`. `<n>` is the combination's 1-based position in the product of its Target method. The part before `#` is the test class and the part after it the test method, so that test running can find the test. <ul><li>Nested types are joined with `_`, and a generic type gets its arity, e.g. `Box_1Test`.</li><li>The groups of a generic Target method follow one another in the order of their first call.</li><li>Overloaded Target methods of one type add the simple names of their parameter types, e.g. `TestAdd_Int32_Int32_Scenario1`. Every character that is not a letter, a digit or `_` becomes `_`. If two names still clash, the `targetId` is added.</li></ul> A `testId` depends only on its combination, so it also stays the same when the limit changes. This goes beyond rule 5. `name` and `group` in `tests.json` are the parts after and before `#`. |
-| `ValueRebuilder` | Pure. Turns a contract value into C# that creates it: <ul><li>a literal for a `primitive` or `string` value, also for one the contract writes as a string (a large integer, `NaN`, `±Infinity`, a `char`); an enum as a cast of its number; `null`;</li><li>arrays;</li><li>collections of `System.Collections`, `.Generic` and `.Concurrent`, filled through their add method;</li><li>objects, created like a receiver, with each recorded field set;</li><li>`ref` and `cycle`, which reuse the object already created.</li></ul> It returns a skip reason instead for a `skipped`, `truncated` or `text` value, an array with `length`, a missing snapshot key, a delegate, a reflection type, a type name that `TypeName` cannot parse, e.g. one written by a custom Strategy, and a type that C# cannot name, i.e. a compiler-generated one such as `<>c__DisplayClass0_0` of a closure or `<>f__AnonymousType0` of an anonymous type. None of them is an error. |
+| `ValueRebuilder` | Pure. Turns a contract value into C# that creates it: <ul><li>a literal for a `primitive` or `string` value, also for one the contract writes as a string (a large integer, `NaN`, `±Infinity`, a `char`); an enum as a cast of its number; `null`;</li><li>arrays;</li><li>collections of `System.Collections`, `.Generic` and `.Concurrent`, through a constructor that takes their elements or a collection initializer: a stack (`Stack<T>`, `ConcurrentStack<T>`, `Stack`) or a `ConcurrentBag<T>` from its elements in reverse order, because it enumerates the last added first, and a dictionary from the key and value of each recorded entry (`KeyValuePair` or `DictionaryEntry`);</li><li>objects, created like a receiver, with each recorded field set through `ReplaySupport`. A field key without a `.` outside `<>` names the field of the object's type, or of its nearest base type that declares one of that name. A key `<declaring type>.<name>`, the Recorder's form of a hidden field, is split at its last `.` outside `<>`, and the field is set on that base type, which the test names with the arity of each generic type in place of its type arguments, e.g. ``ReplaySupport.SetField(obj, "Com.Example.Base`1", "count", 1)`` for the key `Com.Example.Base<System.Int32>.count`;</li><li>`ref` and `cycle`, which reuse the object already created.</li></ul> It returns a skip reason instead for a `skipped`, `truncated` or `text` value, an array with `length`, a collection type that neither a constructor nor an initializer can fill, a collection that contains itself, directly or through other collections only, a missing snapshot key, a delegate, a reflection type, a type name that `TypeName` cannot parse, e.g. one written by a custom Strategy, and a type that C# cannot name, i.e. a compiler-generated one such as `<>c__DisplayClass0_0` of a closure or `<>f__AnonymousType0` of an anonymous type. None of them is an error. |
 | `TestCodeWriter` | Pure. Writes one xUnit test method per `TestCase`. <ul><li>The test creates the receiver and the values, sets the captured fields, and calls the Target method once: directly when the test can access it, else through `ReplaySupport`.</li><li>It writes `[Fact(Skip = reason)]` when a value, a static `readonly` field or the receiver cannot be rebuilt, or a type argument cannot be written in C# (see `ValueRebuilder`).</li><li>A comment names the recorded calls the test reproduces, or says that it is synthetic, and gives the Target method's source line (R12).</li></ul> |
 | `SourceLocator` | Finds the file and first line of each Target method in the portable `.pdb` next to the assembly. The path is relative to the source folder; without a source folder it is absolute. Without a `.pdb`, the comment has no source reference. |
 | `CompileChecker` | Compiles a batch of tests together with `ReplaySupport.cs`, in memory with Roslyn, with the references and language version of the test project. <ul><li>Removes each test with a compile error and reports `TEST_COMPILE_ERROR` with its first error.</li><li>Compiles the batch again until it is clean.</li><li>An error outside a test method is a defect of the System (`INTERNAL_ERROR`).</li></ul> |
-| `TestProjectWriter` | Appends each checked batch to the class files in the working folder `.dotreplay/generation/`, and returns the line of each test method's header, for `location` in `tests.json`. It writes `ReplaySupport.cs`, with the folder the Target application ran in, from `.dotreplay/target.json`, and the project file. At the end, it publishes the project to `tests/` and `.dotreplay/tests/` through `SessionDirectory` (see [Core](#core)). |
+| `TestProjectWriter` | Appends each checked batch to the class files in the working folder `.dotreplay/generation/`, and returns the line of each test method's header, for `location` in `tests.json`. It writes `ReplaySupport.cs`, with the folder the Target application ran in, from `.dotreplay/target.json`, the project file, and its `Directory.*` and `.editorconfig` files (see [Generated test project](#generated-test-project)). At the end, it publishes the project to `tests/` and `.dotreplay/tests/` through `SessionDirectory` (see [Core](#core)). |
 | `RunSummaryUpdater` | Pure. Edits `run.json` as read. It changes only `counts.tests`, `status` and `error` (see Output), so that it keeps every key it does not know. |
 
 #### Generated test project
@@ -656,12 +675,13 @@ Test generation writes the test project twice: to `.dotreplay/tests/`, which tes
 - **`ReplaySupport.cs`:** helpers shared by the tests. They:
   
   - create an object, through its parameterless constructor or uninitialized;
-  - set a field by reflection;
+  - set a field by reflection: by its name, on the nearest of the object's type and its base types that declares it, or, for a hidden field, on the base type whose `FullName`, taken from its generic type definition if it is generic and with `+` replaced by `.`, equals the given type name, e.g. ``Com.Example.Base`1``;
   - call a non-public method by reflection, and rethrow the original exception with `ExceptionDispatchInfo`, so that the test fails as it would with a direct call.
   
   The file also turns off parallel test execution, because tests set static fields. When the test assembly loads, a module initializer sets the current directory to the folder the Target application ran in during the analysis, if it still exists, so that relative paths resolve as in the recording.
   
 - **`<namespace>.<type>Test.cs`:** one file per test class.
+- **`Directory.Build.props`, `Directory.Build.targets`, `Directory.Packages.props` and `.editorconfig`:** MSBuild imports only the nearest of each `Directory.*` file in the project's folder or above it, and the compiler reads each `.editorconfig` up to one with `root = true`. So these keep a repository around the Session directory from changing the build, rejecting the pinned package versions or turning warnings into errors. `Directory.Build.props` also turns off the search for `.globalconfig` files (`DiscoverGlobalAnalyzerConfigFiles` is `false`), `Directory.Build.targets` holds only `<Project />`, `Directory.Packages.props` turns central package management off (`ManagePackageVersionsCentrally` is `false`), and `.editorconfig` holds only `root = true`.
   
 
 The Calculator's first test:
@@ -736,13 +756,14 @@ This section describes who raises each error and fault of [errors.md](errors.md)
 - **Oracle:** a test fails only when the Target method throws or hangs. A wrong result that throws nothing passes. An exception that the method throws on purpose fails the test.
 - **Limit:** synthetic combinations fill the limit in `targetId` order, so later Target methods may get only the tests of their recorded calls.
 - **Receiver:** its runtime type is not recorded. So the Target method's declaring type is created, and only the captured fields are set. Instance Target methods of abstract types and interfaces get skipped tests.
-- Values not rebuilt (skipped tests)
+- **Values not rebuilt (skipped tests):** a test that needs a value that `ValueRebuilder` cannot rebuild, e.g. a `skipped`, `truncated` or `text` value, an array or collection over `maxElements`, a delegate or a compiler-generated type, is skipped with the reason (see `ValueRebuilder`); a Target method whose values are often such can get only skipped tests.
 - **Identity:** two captured values that referred to the same object are rebuilt as two objects. A collection's comparer is not recorded, so the default one is used.
 - **Static state:** captured static fields are set but not restored, and other static state is shared by the tests of one process. How tests are isolated is decided in Test Running.
 - **Enums:** an enum is rebuilt as a cast of its number.
 - **`async void` Target methods** cannot be awaited. Whether a later exception fails the test is to be verified in M2.
 - **Shared frameworks:** the test project uses only `Microsoft.NETCore.App`. Target applications on ASP.NET Core or Windows Desktop are to be verified in M2.
 - **NuGet:** building the test project restores the pinned xUnit packages. This needs network access or a local package cache.
+- **Build files above the Session directory:** a `NuGet.config` or `global.json` in a folder above it still applies to the build of the test project, e.g. other package sources or another SDK, and so does a `Directory.Build.rsp` when the User builds `tests/` from the command line (see `--output-dir` under [Analyses](#analyses) Inputs).
 - **References:** the test project and `CompileChecker` reference every `.dll` in the folder of the Target application's assembly. Native DLLs and copies of framework assemblies of other versions among them can break the build or the compile check.
 - **Base directory:** in a test, `AppContext.BaseDirectory` is not the Target application's folder but that of the test host in `run-tests` (see the Test Running limitation "Test host start-up"), or the `bin/` of an IDE. It holds none of the Target application's other files, e.g. configuration files, so a Target method that reads such a file next to the application can behave differently than in the recording.
 - **Compile check:** it compiles against the `net8.0` reference assemblies, and the build compiles against the SDK's. A test that passes the check but not the build fails in test running (see the analysis limitation "Test running").
@@ -978,7 +999,7 @@ classDiagram
 | `TestRunningStage` | Running | <ul><li>Validates in the order given under Flow, and resolves the timeout.</li><li>Removes a working folder left by an earlier run (R33); one that cannot be removed is `SESSION_DIRECTORY_ERROR`. Stores a given timeout in `.dotreplay/test-running.json`.</li><li>Builds the test project, checks that the build has every selected test, and runs the tests one by one. A build that lacks a selected test is `INVALID_TEST_SUITE`. The result file of `List` is `.dotreplay/running/list.json`, and that of the `n`-th selected test `.dotreplay/running/<n>.json`.</li><li>Maps each outcome as the table under Flow says, and reports `PARTIAL` when a test timed out or crashed.</li><li>Writes `results.json` through `ResultsUpdater`: the results, the `error` of a failure, and after `TEST_BUILD_FAILED` an `error` result for each selected test.</li></ul> |
 | `TestSuiteReader` | Running | Reads `tests.json`; a missing file is `MISSING_TEST_SUITE`. Checks only what test running needs: `schemaVersion` 1, a `tests` array, and that every `testId` is present, unique (rule 5) and of the form `<test class>#<test method>`. A violation is `INVALID_TEST_SUITE`. |
 | `TestSelection` | Running | Pure. Returns all tests when the List of selected tests is empty, and otherwise the selected tests in `tests.json` order, each once. A `--test` value selects only the `testId` equal to it, compared ordinally. Reports every `testId` that is not in `tests.json` at once (`INVALID_TEST_LIST`). |
-| `TestProjectBuilder` | Running | Runs `dotnet build` on `.dotreplay/tests/DotReplay.GeneratedTests.csproj` through `IProcessRunner`, with no timeout, into `.dotreplay/build/`, with the intermediate files in `.dotreplay/build/obj/`. The build is quiet, uses no build server and no node reuse, so that no process outlives the stage, and logs its errors to `.dotreplay/running/build.log`. It builds on every run, so the tests run against the Target application's assembly as it is now, e.g. with the User's fix. A build that fails, also one that cannot start, e.g. without a .NET SDK, is `TEST_BUILD_FAILED`, with the error lines of the log, with the exit code when the log is empty, or with the text of the `InstrumentationException` when the build cannot start. A build whose `TargetRun` is `Cancelled` throws `OperationCanceledException`, whatever its exit code. |
+| `TestProjectBuilder` | Running | Runs `dotnet build` on `.dotreplay/tests/DotReplay.GeneratedTests.csproj` through `IProcessRunner`, with no timeout, into `.dotreplay/build/`, with the intermediate files in `.dotreplay/build/obj/`. The build runs in `.dotreplay/tests/`, where the search for a `global.json` starts, and reads no `Directory.Build.rsp` (`-noAutoResponse`). It is quiet, uses no build server and no node reuse, so that no process outlives the stage, and logs its errors to `.dotreplay/running/build.log`. It builds on every run, so the tests run against the Target application's assembly as it is now, e.g. with the User's fix. A build that fails, also one that cannot start, e.g. without a .NET SDK, is `TEST_BUILD_FAILED`, with the error lines of the log, with the exit code when the log is empty, or with the text of the `InstrumentationException` when the build cannot start. A build whose `TargetRun` is `Cancelled` throws `OperationCanceledException`, whatever its exit code. |
 | `TestHostRunner` | Running | Starts one test host process per call through `IProcessRunner`, with the timeout: `dotnet exec --runtimeconfig <runtimeconfig.json> --depsfile <deps.json> <testHostPath> list …` or `… run …`, in `.dotreplay/build/`, with absolute paths, because the test assembly changes the current directory. Each call gets its own result file, so that a killed process cannot leave a result for another test. Turns the `TargetRun` and the result file into a `HostOutcome`, in the order of the table under Flow; this part is pure. A test host that cannot start is `INTERNAL_ERROR`. |
 | `ResultsUpdater` | Running | Pure. Edits `results.json` as read, and changes only `results` and `error`. `WithResults` writes one result per test of `tests.json` that has one, in `tests.json` order: the fresh result, else the earlier one (rule 6). It sets `error.message` to `"<CODE>: <message>"` when it is given an error, and removes `error` otherwise. After `TEST_BUILD_FAILED`, the stage gives it no error, because the fresh `error` results carry it. `WithError` keeps the earlier results as found and sets `error.message`. |
 
@@ -1050,7 +1071,7 @@ This section describes who raises each error and fault of [errors.md](errors.md)
 - **Setup failures:** a test whose setup fails, e.g. because `ReplaySupport` cannot find a non-public field or method renamed since the analysis, is reported as `failed`, not as `error`.
 - **Traces:** a Trace is only the message and the stack trace. The test's console output and the values at the failure are not kept.
 - **Test host start-up:** running `DotReplay.TestHost.dll` with the test project's `deps.json` and `runtimeconfig.json` is to be verified in M2, in particular from which folder the assemblies of the deps file and the xUnit runner library resolve.
-- **SDK and NuGet:** the stage needs the .NET 8 SDK, and the build needs network access or a local package cache (see the test generation limitation "NuGet").
+- **SDK and NuGet:** the stage needs the .NET 8 SDK, and the build needs network access or a local package cache (see the test generation limitations "NuGet" and "Build files above the Session directory").
 - **Build time:** the build has no timeout; only the User's cancellation stops it.
 - **Concurrent commands:** two commands that write the same Session directory at the same time are not supported.
 
@@ -1116,7 +1137,7 @@ It also implements steps 1 and 6 of [target_description.md](use-cases/target_des
 - The Target application runs in `baseDir`, the front end's workspace folder, not in the command's current directory.
 - The `record` command takes no other option, and no `--config`.
 
-**Session directory of the `record` command.** It is created if it does not exist. An existing one must be empty or hold `run.json` or `request.json`, i.e. be a Session directory, possibly of a cancelled run (`SessionDirectory.MayBeEmptied`). A directory that holds only `manifest.json`, DotReplay's own file, counts as empty. Otherwise, also when the directory cannot be read, the command fails with `INVALID_ARGUMENTS` and touches nothing, as the contract requires. The analysis then empties it and writes `request.json` first (see [Modules](#modules)).
+**Session directory of the `record` command.** It is created if it does not exist. An existing one must be empty or hold `run.json` or `request.json`, i.e. be a Session directory, possibly of a cancelled run (`SessionDirectory.MayBeEmptied`). A directory that holds only `manifest.json`, DotReplay's own file, counts as empty. Otherwise, also when the directory cannot be read, the command fails with `INVALID_ARGUMENTS` and touches nothing, as the contract requires. The analysis then empties it and writes `request.json` first (see [Modules](#modules)). Like `--output-dir`, it must lie outside any repository and any SDK-style project folder (see [Analyses](#analyses) Inputs); the front end chooses it with `--run-dir`.
 
 **Recording configuration file of `describe-target`.** `--config` names the front end's recording configuration file, `.vscode/auto-debugger.json`, not a Run configuration, and `--configuration` the `name` of a configuration in it. `RecordingConfigurationReader` reads only what `describe-target` needs:
 
@@ -1142,7 +1163,7 @@ It also implements steps 1 and 6 of [target_description.md](use-cases/target_des
      - a Target method signature that `MethodSignature` cannot parse;
      - a field (`--fields`) that cannot be split at its last `.` outside `<>` into a type name that `TypeName` can parse and a non-empty name;
      - a `--strategy-option` without `=`;
-     - a generator that the Generation module does not have;
+     - a generator that `TestGenerators` of the Generation module does not list;
      - for `describe-target`, a `--line` that is not a positive integer;
      - a Session directory (`--output-dir`, or `--run-dir` of `record`) that is the folder of `--assembly` or lies inside it, comparing the full paths folder by folder, ignoring case.
      
@@ -1477,7 +1498,7 @@ All classes are in the `Cli` module.
 | --- | --- |
 | `Program` | The entry point. It creates: <ul><li>`CancellationSignal` and `ConsoleReporter`;</li><li>`RunConfigurationReader`, `RecordRequestReader` and `RecordingConfigurationReader`;</li><li>`ManifestRecorder`, with `TimeProvider.System`;</li><li>`StageFactory`;</li><li>`Controller`, with `Environment.CurrentDirectory`.</li></ul> It then calls `Execute` and returns its exit code. |
 | `CancellationSignal` | Handles `Console.CancelKeyPress`. It sets `Cancel` at every Ctrl+C, so that the process keeps running. The first Ctrl+C cancels its `First` token, the second its `Second` token; later ones change nothing. |
-| `StageFactory` | Creates a stage with its collaborators for one `SessionDirectory`, only when the controller asks for it. It creates one `TargetProcessRunner`, and an `InstrumentationService` on it only for the analysis: <ul><li>`AnalysisStage`, with that `InstrumentationService`, `StrategyLoader` and `TimeProvider.System`;</li><li>`GenerationStage`, with `TargetResolver`, the generators (`ExhaustiveGenerator`) and `CompileChecker`;</li><li>`TestRunningStage`, with `TestProjectBuilder` and `TestHostRunner` on that `TargetProcessRunner`, and the path of `DotReplay.TestHost.dll` next to the Cli.</li></ul> It also creates a `TargetDescriber`, only for `describe-target`, and gives the generator names, for `RequestBuilder`. |
+| `StageFactory` | Creates a stage with its collaborators for one `SessionDirectory`, only when the controller asks for it. It creates one `TargetProcessRunner`, and an `InstrumentationService` on it only for the analysis: <ul><li>`AnalysisStage`, with that `InstrumentationService`, `StrategyLoader` and `TimeProvider.System`;</li><li>`GenerationStage`, with `TargetResolver`, the generators of `TestGenerators.Selectable` and `CompileChecker`;</li><li>`TestRunningStage`, with `TestProjectBuilder` and `TestHostRunner` on that `TargetProcessRunner`, and the path of `DotReplay.TestHost.dll` next to the Cli.</li></ul> It also creates a `TargetDescriber`, only for `describe-target`, and gives the generator names, `TestGenerators.Names`, for `RequestBuilder`. |
 | `CommandLineParser` | Pure. Splits the arguments into a `CommandLine`, with the syntax and the options under Inputs (`INVALID_ARGUMENTS`). `FindSessionDirectory` returns the last `--run-dir`, or `--output-dir` for `analyze` and `dotreplay [options]`, and none for `record` and `describe-target`, even when other arguments are invalid. |
 | `RunConfigurationReader` | Reads the `--config` file and checks: <ul><li>its JSON syntax;</li><li>that it is an object;</li><li>the keys and their JSON types (`INVALID_JSON`).</li></ul> It returns a `RunConfiguration`, with paths made absolute against the file's folder; numbers are kept as written, for `RequestBuilder` to check. A missing or unreadable file is `INVALID_ARGUMENTS`. |
 | `RecordRequestReader` | Reads the Record request of `record` and checks it as the Inputs say (`INVALID_JSON`, `INVALID_ARGUMENTS`). It returns a `RecordRequestFile`: a `RunConfiguration` with the signatures as `Methods`, the `field:` names as `Fields` and the keys of the `dotnet` part, with paths made absolute against `baseDir`; `baseDir`; and the bytes it read. A missing or unreadable file is `INVALID_ARGUMENTS`. |
@@ -1934,7 +1955,7 @@ This section describes the failures that `Instrumentation` raises. Which error c
 - **Same method twice:** a Target method given twice, e.g. as `Add(int,int)` and `Add(Int32,Int32)` or `Add(System.Int32,System.Int32)`, is woven once; its calls are recorded for the first `targetId`, and the other has none.
 - **Uncaught exceptions:** an exception that nothing catches ends the process before the `fault` block runs, so its call is recorded as unfinished. The `unhandled` event still names the exception (`TARGET_CRASHED`).
 - **Exception messages:** the Recorder reads `Exception.Message`, which runs code of the Target application when an exception type overrides it.
-- **Field names:** a value's fields are named as in the metadata, so an auto-property shows as `<Name>k__BackingField`. A hidden field is written as `<declaring type>.<name>`, and how test generation sets such a field is not specified yet (see [.limits.md](.limits.md)).
+- **Field names:** a value's fields are named as in the metadata, so an auto-property shows as `<Name>k__BackingField`. A hidden field is written as `<declaring type>.<name>`, which test generation sets on that base type (see `ValueRebuilder` under [Test Generation](#test-generation)).
 - **Child processes:** processes started by the Target application are not recorded, because `StartupHook` removes its environment variables.
 - **Generic, `async` and iterator methods** are designed above and are implemented in the milestone "Analysis of .NET-specific constructs; list of unsupported ones". That milestone also verifies async iterators (`IAsyncEnumerable<T>`), designed as above, including their early end through `DisposeAsync`, and `ValueTask` and custom async method builders, which are woven through their builder's `SetResult` and `SetException` like `Task`.
 - **Startup hook:** loading the Recorder through `DOTNET_STARTUP_HOOKS` is to be verified in M2. The fallback is to add the Recorder to the copied `deps.json`.
